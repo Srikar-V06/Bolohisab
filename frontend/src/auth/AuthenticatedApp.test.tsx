@@ -95,11 +95,12 @@ it('restores a customer session, protects shop routes, and renders scoped ledger
     if (path === '/api/auth/me') return response(buyer)
     if (path === '/api/auth/csrf') return csrfResponse()
     if (path === '/api/customer/stores' || path === '/api/customer/stores/6') {
-      const store = { store_id: 6, store_name: 'Anand', store_identity: 'AN-6', outstanding_balance_paise: 1200, last_transaction_at: null, unread_receipt_count: 0 }
+      const store = { store_id: 6, store_name: 'Anand', store_information: { address: null }, outstanding_balance_paise: 1200, last_transaction_at: null, unread_notification_count: 0 }
       return response(path.endsWith('/6') ? store : [store])
     }
     if (path === '/api/customer/stores/6/ledger?limit=5') return response({ items: [], has_more: false, next_cursor: null })
-    if (path === '/api/customer/stores/6/receipts' || path === '/api/customer/notifications') return response([])
+    if (path === '/api/customer/stores/6/receipts') return response([])
+    if (path === '/api/customer/notifications?limit=5') return response({ items: [], has_more: false, next_cursor: null })
     if (path === '/api/customer/notifications/unread-count') return response({ unread_count: 0 })
     throw Error(path)
   })
@@ -109,7 +110,7 @@ it('restores a customer session, protects shop routes, and renders scoped ledger
   submit('Go to my account')
   await screen.findByRole('heading', { name: 'My Stores' })
   expect(screen.queryByRole('navigation')).toBeNull()
-  fireEvent.click(await screen.findByRole('button', { name: /Anand.*AN-6/ }))
+  fireEvent.click(await screen.findByRole('button', { name: /Anand.*Shop #6/ }))
   await screen.findByText('There are no transactions in this ledger.')
 })
 

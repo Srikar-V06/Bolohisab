@@ -81,7 +81,7 @@ export default function CustomerAccount({ account, actions, invitation }: {
                 onClick={event => { trigger.current = event.currentTarget; openStore({ id: store.store_id }) }}>
                 <span className="portal-store-card-head">
                   <span className="portal-store-icon"><Store size={19} aria-hidden="true" /></span>
-                  <span><strong>{store.store_name}</strong><span className="subtle">{store.store_identity}</span></span>
+                  <span><strong>{store.store_name}</strong><span className="subtle">{t('auth.storeNumber', { id: store.store_id })}</span></span>
                   <ChevronRight className="portal-chevron" size={18} aria-hidden="true" />
                 </span>
                 <span className="portal-store-card-balance">
@@ -92,8 +92,8 @@ export default function CustomerAccount({ account, actions, invitation }: {
                   <span className="subtle">{t('portal.lastTransaction')}{' · '}{store.last_transaction_at
                     ? <time dateTime={store.last_transaction_at}>{receiptDate(store.last_transaction_at, language)}</time>
                     : t('portal.unavailable')}</span>
-                  <span className="portal-unread" data-active={store.unread_receipt_count > 0}>
-                    {t('portal.unreadReceipts', { count: store.unread_receipt_count })}
+                  <span className="portal-unread" data-active={store.unread_notification_count > 0}>
+                    {t('portal.unreadReceipts', { count: store.unread_notification_count })}
                   </span>
                 </span>
               </button>

@@ -4,7 +4,7 @@ import { Loading, LoadError, Sheet } from '../components'
 import { money, receiptDate } from '../format'
 import type { Locale } from '../localization/languages'
 import type { CustomerNotification } from './customerApi'
-import { notificationMessage, useNotifications } from './useNotifications'
+import { useNotifications } from './useNotifications'
 
 export function NotificationBell({ unread, open }: { unread: number; open: () => void }) {
   const { t } = useTranslation()
@@ -42,14 +42,16 @@ export default function Notifications({ model, language, close, openReceipt }: {
           })()}>
           <span><strong>{note.store_name}</strong>
             <time dateTime={note.created_at}>{receiptDate(note.created_at, language)}</time>
-            <span>{notificationMessage(note, language, t('portal.notificationMessage', {
+            <span>{t('portal.notificationMessage', {
               store: note.store_name, amount: money(note.amount_paise),
-            }))}</span>
+            })}</span>
           </span>
           <span><strong>{money(note.amount_paise)}</strong><span className="subtle">
             {t(note.read_at ? 'portal.read' : 'portal.unread')}</span><ChevronRight size={16} aria-hidden="true" /></span>
         </button>
       </li>)}
     </ul>}
+    {model.hasMore && <button type="button" className="button button-secondary" disabled={model.busy || model.loadingMore}
+      onClick={() => void model.loadMore()}>{t(model.loadingMore ? 'common.loading' : 'customerList.loadMore')}</button>}
   </Sheet>
 }

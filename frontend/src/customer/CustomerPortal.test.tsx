@@ -6,7 +6,7 @@ import type { Receipt } from '../api'
 import AuthenticatedApp from '../auth/AuthenticatedApp'
 import { i18n, localizationReady } from '../localization/i18n'
 import CustomerAppAccess from './CustomerAppAccess'
-import type { CustomerNotification, CustomerStoreDetail, CustomerTransaction } from './customerApi'
+import type { CustomerNotification, CustomerStore, CustomerTransaction } from './customerApi'
 
 const request = vi.fn<(path: string, options?: RequestInit) => Promise<Response>>()
 const response = (body?: unknown, status = 200) =>
@@ -15,10 +15,10 @@ const buyer = { id: 2, full_name: 'Anand', role: 'CUSTOMER', shop_id: null }
 const seller = { id: 3, full_name: 'Sita', role: 'SHOPKEEPER', shop_id: 15 }
 const date = '2026-11-27T05:00:00Z'
 const store = {
-  store_id: 15, store_name: 'Sharma Kirana', store_identity: 'SH-15', outstanding_balance_paise: 125000,
-  last_transaction_at: date, unread_receipt_count: 1, address: 'Lake Road',
-} satisfies CustomerStoreDetail
-const anotherStore = { ...store, store_id: 18, store_name: 'Balaji Stores', store_identity: 'BA-18', unread_receipt_count: 0 }
+  store_id: 15, store_name: 'Sharma Kirana', store_information: { address: 'Lake Road' }, outstanding_balance_paise: 125000,
+  last_transaction_at: date, unread_notification_count: 1,
+} satisfies CustomerStore
+const anotherStore = { ...store, store_id: 18, store_name: 'Balaji Stores', unread_notification_count: 0 }
 const receipt = {
   entry_id: 8, receipt_id: 300, customer_id: 4, shop_name: store.store_name,
   customer_name: buyer.full_name, amount_paise: 45000, balance_after_paise: 125000, created_at: date,
@@ -28,15 +28,23 @@ const receipt = {
 } satisfies Receipt
 const note = {
   id: 45, store_id: 15, store_name: 'Sharma Kirana', receipt_id: 300, amount_paise: 45000, created_at: date,
-  read_at: null, message: { 'en-IN': 'Payment receipt issued by Sharma Kirana.' },
+  read_at: null, notification_type: 'RECEIPT_AVAILABLE',
 } satisfies CustomerNotification
-function transaction(id: number, amount: number, hasReceipt = false): CustomerTransaction {
+function transaction(id: number, amount: number): CustomerTransaction {
   return {
     id, type: 'PAYMENT', amount_paise: amount, balance_after_paise: 125000, payment_method: 'UPI',
-    created_at: '2026-11-' + String(15 + id) + 'T05:00:00Z', status: 'RECORDED',
-    ...(hasReceipt ? { receipt_id: receipt.receipt_id } : {}),
+    created_at: '2026-11-' + String(15 + id) + 'T05:00:00Z', balance_effect_paise: -amount,
   }
 }
+
+const notificationPath = '/api/customer/notifications?limit=5'
+const notificationPage = (items: CustomerNotification[], next_cursor: string | null = null) =>
+  response({ items, next_cursor, has_more: next_cursor !== null })
+
+const linkStatus = {
+  linked: false, linked_at: null, invitation_status: null, invitation_expiry: null,
+}
+const invitePreview = { store_id: store.store_id, store_name: store.store_name, customer_name: buyer.full_name, expires_at: date }
 
 function base(path: string) {
   if (path === '/api/auth/me') return response(buyer)
@@ -47,7 +55,7 @@ function base(path: string) {
   if (path === '/api/customer/stores/15/receipts') return response([receipt])
   if (path === '/api/customer/stores/18/receipts') return response([])
   if (path.includes('/ledger?')) return response({ items: [], next_cursor: null, has_more: false })
-  if (path === '/api/customer/notifications') return response([])
+  if (path === notificationPath) return notificationPage([])
   if (path === '/api/customer/notifications/unread-count') return response({ unread_count: 0 })
   throw Error('Unexpected request ' + path)
 }
@@ -92,7 +100,7 @@ it('shows a Hindi empty state and switches the app to English', async () => {
 
 it('loads five store-specific transactions, keeps them through retry and appends unique rows in order', async () => {
   const ledger = '/api/customer/stores/15/ledger?limit=5'
-  const initial = [transaction(5, 50000), transaction(9, 90000), transaction(8, 45000, true), transaction(7, 70000), transaction(6, 60000)]
+  const initial = [transaction(5, 50000), transaction(9, 90000), transaction(8, 45000), transaction(7, 70000), transaction(6, 60000)]
   const next = [transaction(3, 30000), transaction(5, 50000), transaction(4, 40000), transaction(2, 20000), transaction(1, 10000)]
   let nextAttempt = 0
   let complete: (result: Response) => void = () => {}
@@ -108,7 +116,7 @@ it('loads five store-specific transactions, keeps them through retry and appends
     return base(path)
   })
   render(<AuthenticatedApp />)
-  const sharma = await screen.findByRole('button', { name: /Sharma Kirana.*SH-15.*₹1,250/ })
+  const sharma = await screen.findByRole('button', { name: /Sharma Kirana.*Shop #15.*₹1,250/ })
   expect(screen.getByRole('button', { name: /Balaji Stores/ })).toBeTruthy()
   fireEvent.click(sharma)
   const history = await screen.findByRole('region', { name: 'Transaction history' })
@@ -135,7 +143,7 @@ it('loads five store-specific transactions, keeps them through retry and appends
 
 it('opens the receipt from a transaction, shows its balance and changes receipt language independently', async () => {
   request.mockImplementation(path => path.includes('/ledger?')
-    ? response({ items: [transaction(8, 45000, true)], has_more: false, next_cursor: null })
+    ? response({ items: [transaction(8, 45000)], has_more: false, next_cursor: null })
     : base(path))
   render(<AuthenticatedApp />)
   fireEvent.click(await screen.findByRole('button', { name: /Sharma Kirana/ }))
@@ -156,9 +164,9 @@ it('generates, shares via clipboard fallback and revokes a shopkeeper invitation
   vi.stubGlobal('navigator', { clipboard: { writeText: clipboard } })
   const path = '/api/shopkeeper/customers/7'
   request.mockImplementation((url, options) => {
-    if (url === path + '/link-status') return response({ linked: false, invitation: null })
-    if (url === path + '/invite') return options?.method === 'DELETE' ? response(undefined, 204)
-      : response({ token: 'invite-token', expires_at: date })
+    if (url === path + '/link-status') return response(linkStatus)
+    if (url === path + '/invite') return options?.method === 'DELETE' ? response({ ...linkStatus, invitation_status: 'REVOKED' })
+      : response({ invitation_url: '/api/customer-invitations/invite-token', expires_at: date }, 201)
     throw Error(url)
   })
   setSessionCsrf('csrf-test')
@@ -183,14 +191,18 @@ it('keeps an invitation in memory through login, claims with CSRF and refreshes 
   request.mockImplementation(path => {
     if (path === '/api/auth/me' && !signedIn) return response({ detail: 'AUTH_REQUIRED' }, 401)
     if (path === '/api/auth/login') { signedIn = true; return response(buyer) }
-    if (path === '/api/customer-invitations/invite-token') return response({ store_name: store.store_name, expires_at: date })
-    if (path === '/api/customer-invitations/invite-token/claim') { claimed = true; return response(undefined, 204) }
+    if (path === '/api/customer-invitations/invite-token') return signedIn ? response(invitePreview) : response({ detail: 'AUTH_REQUIRED' }, 401)
+    if (path === '/api/customer-invitations/invite-token/claim') {
+      claimed = true
+      return response({ store_id: store.store_id, store_customer_id: 4, linked_at: date })
+    }
     if (path === '/api/customer/stores') return response(claimed ? [store] : [])
     return base(path)
   })
   render(<AuthenticatedApp />)
   await screen.findByRole('heading', { name: 'Customer sign-in' })
-  await screen.findByText(/accept the invitation from Sharma Kirana/)
+  await screen.findByText(/accept this store invitation/)
+  expect(requestsTo('/api/customer-invitations/invite-token')).toHaveLength(0)
   expect(requestsTo('/api/customer-invitations/invite-token/claim')).toHaveLength(0)
   fireEvent.change(screen.getByLabelText('Phone number'), { target: { value: '9876543210' } })
   fireEvent.change(screen.getByLabelText('Password', { exact: true }), { target: { value: 'test password' } })
@@ -206,7 +218,7 @@ it('keeps an invitation in memory through login, claims with CSRF and refreshes 
 it('renders the actual claim error, clears the URL and does not add the store', async () => {
   window.history.replaceState(null, '', '/invite/expired?invite=expired')
   request.mockImplementation(path => {
-    if (path === '/api/customer-invitations/expired') return response({ store_name: store.store_name, expires_at: date })
+    if (path === '/api/customer-invitations/expired') return response(invitePreview)
     if (path === '/api/customer-invitations/expired/claim') return response({ detail: 'This link was cancelled by the store.' }, 410)
     if (path === '/api/customer/stores') return response([])
     return base(path)
@@ -231,7 +243,7 @@ it('does not claim an invitation from a shopkeeper session', async () => {
   window.history.replaceState(null, '', '/#/invite/invite-token')
   request.mockImplementation(path => {
     if (path === '/api/auth/me') return response(seller)
-    if (path === '/api/customer-invitations/invite-token') return response({ store_name: store.store_name, expires_at: date })
+    if (path === '/api/customer-invitations/invite-token') return response({ detail: 'ROLE_FORBIDDEN' }, 403)
     return base(path)
   })
   render(<AuthenticatedApp />)
@@ -243,14 +255,14 @@ it('deduplicates notification rows, uses the count and opens the receipt in its 
   let read = false
   request.mockImplementation(path => {
     if (path.endsWith('/unread-count')) return response({ unread_count: read ? 0 : 1 })
-    if (path === '/api/customer/notifications') return response([note, { ...note, read_at: read ? date : null }])
-    if (path.endsWith('/45/read')) { read = true; return response(undefined, 204) }
+    if (path === notificationPath) return notificationPage([note, { ...note, read_at: read ? date : null }])
+    if (path.endsWith('/45/read')) { read = true; return response({ id: note.id, read_at: date }) }
     return base(path)
   })
   render(<AuthenticatedApp />)
   fireEvent.click(await screen.findByRole('button', { name: 'Notifications, 1 unread' }))
   const alerts = within(await screen.findByRole('dialog', { name: 'Notifications' }))
-  await alerts.findByText('Payment receipt issued by Sharma Kirana.')
+  await alerts.findByText('A new receipt for ₹450 was added to your Sharma Kirana khata.')
   expect(alerts.getAllByRole('listitem')).toHaveLength(1)
   fireEvent.click(alerts.getByRole('button', { name: /Sharma Kirana/ }))
   const preview = await screen.findByRole('dialog', { name: 'Receipt preview' })
@@ -265,7 +277,7 @@ it('refreshes the unread count on focus and every 30 seconds, then stops polling
   const count = '/api/customer/notifications/unread-count'
   request.mockImplementation(path => {
     if (path === '/api/auth/logout') return response(undefined, 204)
-    if (path === '/api/customer/notifications/read-all') return response(undefined, 204)
+    if (path === '/api/customer/notifications/read-all') return response({ updated_count: 1 })
     if (path === count) return response({ unread_count: 1 })
     return base(path)
   })
@@ -289,15 +301,15 @@ it('refreshes the unread count on focus and every 30 seconds, then stops polling
 it('asks for browser permission only on click and keeps in-app notifications when denied', async () => {
   const ask = vi.fn().mockResolvedValue('denied')
   vi.stubGlobal('Notification', class { static permission = 'default'; static requestPermission = ask })
-  request.mockImplementation(path => path === '/api/customer/notifications' ? response([note]) : base(path))
+  request.mockImplementation(path => path === notificationPath ? notificationPage([note]) : base(path))
   render(<AuthenticatedApp />)
   fireEvent.click(await screen.findByRole('button', { name: 'Notifications' }))
-  await screen.findByText('Payment receipt issued by Sharma Kirana.')
+  await screen.findByText('A new receipt for ₹450 was added to your Sharma Kirana khata.')
   expect(ask).not.toHaveBeenCalled()
   click('Enable browser notifications')
   await screen.findByText(/Browser alerts are blocked/)
   expect(ask).toHaveBeenCalledTimes(1)
-  expect(screen.getByText('Payment receipt issued by Sharma Kirana.')).toBeTruthy()
+  expect(screen.getByText('A new receipt for ₹450 was added to your Sharma Kirana khata.')).toBeTruthy()
 })
 
 it('clears store data when the customer session expires during notification refresh', async () => {
@@ -306,7 +318,7 @@ it('clears store data when the customer session expires during notification refr
   request.mockImplementation(url => url === path && expired ? response({ detail: 'AUTH_REQUIRED' }, 401) : base(url))
   render(<AuthenticatedApp />)
   await screen.findByRole('button', { name: /Sharma Kirana/ })
-  await waitFor(() => expect(requestsTo('/api/customer/notifications')).toHaveLength(1))
+  await waitFor(() => expect(requestsTo(notificationPath)).toHaveLength(1))
   expired = true
   await act(async () => window.dispatchEvent(new Event('focus')))
   await screen.findByText('Your session expired. Sign in again.')
@@ -314,4 +326,35 @@ it('clears store data when the customer session expires during notification refr
   const before = requestsTo(path).length
   await act(async () => window.dispatchEvent(new Event('focus')))
   expect(requestsTo(path)).toHaveLength(before)
+})
+
+it('loads older notifications from the backend cursor', async () => {
+  const older = { ...note, id: 39, store_name: 'Balaji Stores', read_at: date }
+  request.mockImplementation(path => {
+    if (path === notificationPath) return notificationPage([note], '45')
+    if (path === notificationPath + '&cursor=45') return notificationPage([older])
+    return base(path)
+  })
+  render(<AuthenticatedApp />)
+  await screen.findByRole('heading', { name: 'My Stores' })
+  click('Notifications')
+  await screen.findByRole('button', { name: 'Load more' })
+  click('Load more')
+  const dialog = within(screen.getByRole('dialog', { name: 'Notifications' }))
+  await dialog.findByRole('button', { name: /Balaji Stores/ })
+  expect(dialog.getAllByRole('listitem')).toHaveLength(2)
+  expect(dialog.queryByRole('button', { name: 'Load more' })).toBeNull()
+})
+
+it('can revoke a pending invitation whose one-time link is no longer available', async () => {
+  request.mockImplementation(path => {
+    if (path.endsWith('/link-status')) return response({ ...linkStatus, invitation_status: 'PENDING', invitation_expiry: date })
+    if (path.endsWith('/invite')) return response({ ...linkStatus, invitation_status: 'REVOKED' })
+    throw Error(path)
+  })
+  render(<CustomerAppAccess customerId={7} language="en-IN" />)
+  await screen.findByRole('button', { name: 'Revoke Invitation' })
+  expect(screen.queryByRole('button', { name: 'Copy Invitation Link' })).toBeNull()
+  click('Revoke Invitation')
+  await screen.findByRole('button', { name: 'Generate Invitation' })
 })

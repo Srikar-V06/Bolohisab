@@ -260,9 +260,6 @@
     "confirmAmount": "Customer asked to confirm the amount.",
     "duplicateEntry": "Customer is checking a duplicate entry."
   },
-  "reports": {
-    "intro": "Review a sample week of payments and new credit."
-  },
   "voice": {
     "intro": "Speak an entry or review a sample payment.",
     "recordHeading": "Record your voice",
@@ -375,6 +372,10 @@
     "notificationMessage": "A new receipt for {{amount}} was added to your {{store}} khata."
   },
   "invitation": {
+    "pendingLinkUnavailable": "The link was available when the invitation was created. Revoke this invitation to generate a new link.",
+    "inactive": "This invitation expired or was revoked.",
+    "phoneMismatch": "This invitation was sent to a different phone number.",
+    "signInToAccept": "Sign in or create a customer account to accept this store invitation.",
     "access": "Customer App Access",
     "loadingStatus": "Checking customer app access…",
     "linked": "Linked",
@@ -409,6 +410,14 @@
     "claimError": "Couldn’t accept the invitation. Try again."
   },
   "reports": {
+    "intents": {
+      "COLLECTIONS_QUERY": "Collections today",
+      "CREDIT_QUERY": "Credit given today",
+      "TRANSACTION_COUNT_QUERY": "Transactions today",
+      "CUSTOMER_BALANCE_QUERY": "Customer balance",
+      "TOP_OUTSTANDING_QUERY": "Highest outstanding balance"
+    },
+    "intro": "Review a sample week of payments and new credit.",
     "mode": "Microphone mode",
     "recordEntry": "Record entry",
     "askReports": "Ask for a report",

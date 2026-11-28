@@ -157,7 +157,7 @@ export default function AuthenticatedApp() {
       <button type="button" className="button button-secondary" onClick={invitation.leave}>{t('auth.backToAccount')}</button>
     </div>
   </AuthFrame>
-  if (shopkeeper && shopRoutes.has(route)) return <App key={account.id} accountActions={actions} />
+  if (shopkeeper && shopRoutes.has(route)) return <App key={account.id} accountActions={actions} storeId={account.shop_id ?? undefined} />
   if (customer && (invitation.token || !route || route === '#customer')) return <CustomerAccount
     key={account.id + (invitation.outcome?.type === 'success' ? '-linked' : '')} account={account} actions={actions}
     invitation={<InvitationNotice invitation={invitation} customer />} />

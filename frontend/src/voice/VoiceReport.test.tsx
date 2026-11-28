@@ -44,11 +44,15 @@ it.each([
   await i18n.changeLanguage(data.locale)
   capture.mockImplementation(emit => emit(data.transcript, data.locale))
   send.mockImplementation(url => url === '/api/voice/query'
-    ? response({ original_transcript: data.transcript, detected_language: data.locale, interpretation: data.interpretation,
-      result: data.locale === 'en-IN' ? { kind: 'amount', amount_paise: 84000 } : { kind: 'count', count: 7 },
-      answer: data.answer })
+    ? response({
+      detected_language: data.locale,
+      intent: data.locale === 'en-IN' ? 'COLLECTIONS_QUERY' : 'TRANSACTION_COUNT_QUERY',
+      structured_parameters: { date: '2026-11-28', timezone: 'Asia/Kolkata' },
+      result: data.locale === 'en-IN' ? { amount_paise: 84000 } : { count: 7 },
+      localized_text: data.answer, speech_text: data.answer,
+    })
     : response([]))
-  render(<VoiceEntry language={data.locale} />)
+  render(<VoiceEntry language={data.locale} storeId={17} />)
   fireEvent.click(screen.getByRole('button', { name: data.mode }))
   fireEvent.click(screen.getByRole('button', { name: data.mic }))
   const sheet = within(await screen.findByRole('dialog', { name: data.dialog }))
@@ -58,7 +62,7 @@ it.each([
   expect(sheet.getByText(data.result)).toBeTruthy()
   const request = send.mock.calls.find(([path]) => path === '/api/voice/query')?.[1]
   expect(JSON.parse(String(request?.body))).toEqual({
-    original_transcript: data.transcript, interface_language: data.locale, speech_language: data.locale,
+    transcript: data.transcript, language: data.locale, store_id: 17,
   })
   expect(request?.credentials).toBe('include')
   expect(new Headers(request?.headers).get('X-CSRF-Token')).toBe('csrf-report')

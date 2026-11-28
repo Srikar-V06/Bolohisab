@@ -54,9 +54,8 @@ export default function StoreDetail({ selection, language, back }: {
     {store.error ? <LoadError error={store.error} retry={store.retry} /> : !store.data
       ? <Loading rows={2} text={t('portal.loadingStore')} /> : <>
         <div className="portal-store-summary">
-          <div><strong>{store.data.store_identity}</strong>
-            {store.data.address && <p>{store.data.address}</p>}
-            {store.data.phone_number && <p>{store.data.phone_number}</p>}
+          <div><strong>{t('auth.storeNumber', { id: store.data.store_id })}</strong>
+            {store.data.store_information.address && <p>{store.data.store_information.address}</p>}
           </div>
           <div><span className="subtle">{t('portal.outstanding')}</span>
             <strong className="portal-money">{money(store.data.outstanding_balance_paise)}</strong>
@@ -68,7 +67,7 @@ export default function StoreDetail({ selection, language, back }: {
           {ledger.page?.items.length === 0 && <p className="notice">{t('auth.noEntries')}</p>}
           {!!ledger.page?.items.length && <ul className="portal-history">
             {ledger.page.items.map(entry => {
-              const available = entry.receipt_id != null || receipts.data?.some(item => item.entry_id === entry.id)
+              const linkedReceipt = receipts.data?.find(item => item.entry_id === entry.id)
               return <li key={entry.id}>
                 <div>
                   <strong>{t(`entry.type.${entry.type}`)}</strong>
@@ -77,10 +76,10 @@ export default function StoreDetail({ selection, language, back }: {
                     ? t(`portal.payment.${entry.payment_method}`) : t('portal.unavailable')}</span>
                 </div>
                 <div><strong>{money(entry.amount_paise)}</strong>
-                  <span className="subtle">{t(customerReceiptStatus(entry.status))}</span>
+                  <span className="subtle">{t(customerReceiptStatus(linkedReceipt?.status ?? 'RECORDED'))}</span>
                   <button type="button" className="button button-secondary portal-receipt-action"
-                    onClick={() => setReceipt({ entryId: entry.id, receiptId: entry.receipt_id ?? undefined })}>
-                    {t(available ? 'portal.openReceipt' : 'portal.transactionDetails')}
+                    onClick={() => setReceipt({ entryId: entry.id })}>
+                    {t(linkedReceipt ? 'portal.openReceipt' : 'portal.transactionDetails')}
                   </button>
                 </div>
                 {receipt?.entryId === entry.id && !selectedReceipt && <div className="portal-transaction-summary">

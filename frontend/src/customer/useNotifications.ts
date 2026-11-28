@@ -6,15 +6,11 @@ import type { Locale } from '../localization/languages'
 import { customerApi } from './customerApi'
 import type { CustomerNotification } from './customerApi'
 
-export function notificationMessage(note: CustomerNotification, language: Locale, fallback: string) {
-  return (typeof note.message === 'string'
-    ? (language === 'en-IN' ? note.message : undefined)
-    : note.message?.[language]) || fallback
-}
-
 export function useNotifications({ language, storesChanged }: { language: Locale; storesChanged: () => void }) {
   const { i18n } = useTranslation()
   const [items, setItems] = useState<CustomerNotification[]>()
+  const [cursor, setCursor] = useState<string | null>(null)
+  const [loadingMore, setLoadingMore] = useState(false)
   const [unread, setUnread] = useState(0)
   const [error, setError] = useState<unknown>()
   const [writeError, setWriteError] = useState(false)
@@ -45,13 +41,14 @@ export function useNotifications({ language, storesChanged }: { language: Locale
         if (previousCount !== null && previousCount !== count.current) presentation.current.storesChanged()
       }
       if (includeItems || previousCount !== count.current || !seen.current) {
-        const notices = await customerApi.notifications(request.signal)
+        const page = await customerApi.notifications(null, request.signal)
         if (request.signal.aborted) return
-        const sorted = [...new Map(notices.map(note => [note.id, note])).values()]
+        const sorted = [...new Map(page.items.map(note => [note.id, note])).values()]
           .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
         const previous = seen.current
         seen.current = new Set([...(previous ?? []), ...sorted.map(note => note.id)])
         setItems(sorted)
+        setCursor(page.has_more ? page.next_cursor : null)
         if (previous && presentation.current.permission === 'granted') {
           const locale = presentation.current.language
           const t = i18n.getFixedT(locale)
@@ -60,7 +57,7 @@ export function useNotifications({ language, storesChanged }: { language: Locale
             const fallback = t('portal.notificationMessage', { store: note.store_name, amount: money(note.amount_paise) })
             try {
               const bubble = new window.Notification(t('portal.newReceipt'), {
-                body: notificationMessage(note, locale, fallback), tag: 'receipt-' + note.id,
+                body: fallback, tag: 'receipt-' + note.id,
               })
               bubble.onclick = () => window.focus()
             } catch { /* In-app notifications remain available. */ }
@@ -94,19 +91,42 @@ export function useNotifications({ language, storesChanged }: { language: Locale
     }
   }, [refresh])
 
+  async function loadMore() {
+    if (cursor === null || read.current || write.current) return
+    const request = new AbortController()
+    read.current = request
+    setError(undefined)
+    setLoadingMore(true)
+    try {
+      const page = await customerApi.notifications(cursor, request.signal)
+      if (request.signal.aborted) return
+      setItems(previous => [...new Map([...(previous ?? []), ...page.items].map(note => [note.id, note])).values()])
+      setCursor(page.has_more && page.next_cursor !== cursor ? page.next_cursor : null)
+      for (const note of page.items) seen.current?.add(note.id)
+    } catch (cause) {
+      if (!request.signal.aborted) setError(cause)
+    } finally {
+      if (read.current === request) {
+        read.current = null
+        setLoadingMore(false)
+      }
+    }
+  }
+
   async function markRead(id?: number) {
     if (write.current) return false
     read.current?.abort()
     read.current = null
+    setLoadingMore(false)
     const request = new AbortController()
     write.current = request
     setBusy(true)
     setWriteError(false)
     try {
-      if (id === undefined) await customerApi.readAll(request.signal)
-      else await customerApi.readNotification(id, request.signal)
+      const timestamp = id === undefined
+        ? (await customerApi.readAll(request.signal), new Date().toISOString())
+        : (await customerApi.readNotification(id, request.signal)).read_at
       if (request.signal.aborted) return false
-      const timestamp = new Date().toISOString()
       setItems(previous => previous?.map(note =>
         !note.read_at && (id === undefined || note.id === id) ? { ...note, read_at: timestamp } : note))
       return true
@@ -131,5 +151,5 @@ export function useNotifications({ language, storesChanged }: { language: Locale
     }
   }
 
-  return { items, unread, error, writeError, busy, permission, refresh, markRead, enableBrowser }
+  return { items, unread, error, writeError, busy, permission, refresh, markRead, enableBrowser, hasMore: cursor !== null, loadingMore, loadMore }
 }

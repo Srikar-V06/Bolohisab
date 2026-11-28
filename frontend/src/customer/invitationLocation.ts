@@ -4,8 +4,11 @@ export function invitationFromLocation(location: Location) {
   try { return decodeURIComponent(match) } catch { return match }
 }
 
-export function invitationUrl(token: string) {
-  return new URL('/#/invite/' + encodeURIComponent(token), window.location.origin).href
+export function invitationUrl(value: string) {
+  const url = new URL(value, window.location.origin)
+  const token = url.pathname.match(/^\/api\/customer-invitations\/([A-Za-z0-9_-]+)$/)?.[1]
+  if (!token || (url.protocol !== 'https:' && url.protocol !== 'http:')) throw Error('Invalid invitation URL')
+  return new URL('/#/invite/' + token, url.origin).href
 }
 
 export function replaceInvitationLocation(route: string) {

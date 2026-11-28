@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { ApiError } from '../api'
 import { Loading, LoadError, useLoad } from '../components'
 import { receiptDate } from '../format'
 import type { Locale } from '../localization/languages'
@@ -15,8 +16,9 @@ export default function CustomerAppAccess({ customerId, language }: { customerId
   const [feedback, setFeedback] = useState<Feedback>()
   const [busy, setBusy] = useState(false)
   const pending = useRef<AbortController>(null)
-  const invitation = link.data?.invitation
-  const url = invitation && invitationUrl(invitation.token)
+  const [createdUrl, setCreatedUrl] = useState<string>()
+  const invitationPending = link.data?.invitation_status === 'PENDING'
+  const url = invitationPending && createdUrl
   useEffect(() => () => pending.current?.abort(), [])
 
   async function update(revoke: boolean) {
@@ -26,14 +28,24 @@ export default function CustomerAppAccess({ customerId, language }: { customerId
     setBusy(true)
     setFeedback(undefined)
     try {
-      const created = revoke
-        ? (await invitationApi.revoke(customerId, request.signal), null)
-        : await invitationApi.generate(customerId, request.signal)
-      if (request.signal.aborted) return
-      link.setData(previous => previous && { ...previous, invitation: created })
+      if (revoke) {
+        const status = await invitationApi.revoke(customerId, request.signal)
+        if (request.signal.aborted) return
+        link.setData(status)
+        setCreatedUrl(undefined)
+      } else {
+        const created = await invitationApi.generate(customerId, request.signal)
+        if (request.signal.aborted) return
+        setCreatedUrl(invitationUrl(created.invitation_url))
+        link.setData(previous => previous && {
+          ...previous, invitation_status: 'PENDING', invitation_expiry: created.expires_at,
+        })
+      }
       setFeedback(revoke ? 'revoked' : 'generated')
-    } catch {
-      if (!request.signal.aborted) setFeedback('actionFailed')
+    } catch (error) {
+      if (request.signal.aborted) return
+      setFeedback('actionFailed')
+      if (error instanceof ApiError && error.status === 409) link.retry()
     } finally {
       if (pending.current === request) {
         pending.current = null
@@ -68,18 +80,21 @@ export default function CustomerAppAccess({ customerId, language }: { customerId
       : !link.data ? <Loading rows={1} text={t('invitation.loadingStatus')} /> : <>
         <p className={link.data.linked ? 'status-chip green' : 'status-chip amber'}>{
           t(link.data.linked ? 'invitation.linked' : 'invitation.notLinked')}</p>
-        {invitation && <p>{t('invitation.expires', { date: receiptDate(invitation.expires_at, language) })}</p>}
+        {invitationPending && link.data.invitation_expiry && <p>{t('invitation.expires', {
+          date: receiptDate(link.data.invitation_expiry, language),
+        })}</p>}
+        {invitationPending && !url && <p className="subtle">{t('invitation.pendingLinkUnavailable')}</p>}
         <div className="portal-actions">
-          {!link.data.linked && !invitation && <button type="button" className="button button-primary" disabled={busy}
+          {!link.data.linked && !invitationPending && <button type="button" className="button button-primary" disabled={busy}
             onClick={() => void update(false)}>{t(busy ? 'invitation.generating' : 'invitation.generate')}</button>}
           {url && <>
             <button type="button" className="button button-secondary" disabled={busy}
               onClick={() => void share(false)}>{t('invitation.copy')}</button>
             <button type="button" className="button button-secondary" disabled={busy}
               onClick={() => void share(true)}>{t('invitation.share')}</button>
-            <button type="button" className="button button-secondary" disabled={busy}
-              onClick={() => void update(true)}>{t(busy ? 'invitation.revoking' : 'invitation.revoke')}</button>
           </>}
+          {invitationPending && <button type="button" className="button button-secondary" disabled={busy}
+            onClick={() => void update(true)}>{t(busy ? 'invitation.revoking' : 'invitation.revoke')}</button>}
         </div>
         {url && feedback === 'copyManually' && <input className="portal-link-input" readOnly value={url}
           aria-label={t('invitation.link')} onFocus={event => event.currentTarget.select()} />}

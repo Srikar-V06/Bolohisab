@@ -63,7 +63,7 @@ function BalanceCard({ balance, queryOnly, language }: { balance: PreviewBalance
   )
 }
 
-export default function VoiceEntry({ language }: { language: Locale }) {
+export default function VoiceEntry({ language, storeId }: { language: Locale; storeId?: number }) {
   const { t } = useTranslation()
   const [speechLanguage, setSpeechLanguage] = useState(() => readLanguage('speech'))
   const [mode, setMode] = useState<Transcript['mode']>('entry')
@@ -83,8 +83,8 @@ export default function VoiceEntry({ language }: { language: Locale }) {
     parsing.current = controller
     setReview({ state: 'parsing', transcript })
     try {
-      if (transcript.mode === 'report') {
-        const report = await voiceQuery(transcript.text, language, transcript.locale, controller.signal)
+      if (transcript.mode === 'report' && storeId !== undefined) {
+        const report = await voiceQuery(transcript.text, language, storeId, controller.signal)
         if (!controller.signal.aborted) setReview({ state: 'report', transcript, report, answerLanguage: language })
         return
       }
@@ -157,12 +157,12 @@ export default function VoiceEntry({ language }: { language: Locale }) {
             {capture.interim}
           </p>
         )}
-        <div className="filter-chips portal-voice-modes" role="group" aria-label={t('reports.mode')}>
+        {storeId !== undefined && <div className="filter-chips portal-voice-modes" role="group" aria-label={t('reports.mode')}>
           <button type="button" aria-pressed={mode === 'entry'} disabled={status !== 'idle'}
             onClick={() => setMode('entry')}>{t('reports.recordEntry')}</button>
           <button type="button" aria-pressed={mode === 'report'} disabled={status !== 'idle'}
             onClick={() => setMode('report')}>{t('reports.askReports')}</button>
-        </div>
+        </div>}
         {mode === 'report' && status === 'idle' && <details className="interpretation portal-report-examples">
           <summary>{t('reports.examples')}</summary>
           <ul>{(['examplePayments', 'exampleCredit', 'exampleCustomer', 'exampleHighest', 'exampleCount'] as const)
@@ -205,7 +205,7 @@ export default function VoiceEntry({ language }: { language: Locale }) {
             <div className="chat-thread">
               <figure className="bubble-user">
                 <figcaption className="label">{t('speak.original')}</figcaption>
-                <blockquote lang={detectedLanguage ?? review.transcript.locale}>{report?.original_transcript ?? review.transcript.text}</blockquote>
+                <blockquote lang={detectedLanguage ?? review.transcript.locale}>{review.transcript.text}</blockquote>
                 {(result || report) && <p className="subtle">{t('speak.detected')}{' · '}{t(
                   detectedLanguage ? `detected.${detectedLanguage}` : 'speak.unknown',
                 )}</p>}
