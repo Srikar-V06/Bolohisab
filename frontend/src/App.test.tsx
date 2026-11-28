@@ -132,6 +132,7 @@ it('loads five from the API, keeps them on failure, and appends unique items on 
   let finishNext: (response: Response) => void = () => {}
   let attempts = 0
   send.mockImplementation((path: string) => {
+    if (path.endsWith('/link-status')) return json({ linked: true, invitation: null })
     if (path === '/api/customers') return json([
       { ...customer, balance_paise: 5000, last_transaction_at: timestamp },
       { id: 8, name: 'Sunita Devi', balance_paise: 0, last_transaction_at: null },
