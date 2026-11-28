@@ -10,11 +10,15 @@ import LanguageSelect from '../localization/LanguageSelect'
 import { languageNames, readLanguage, saveLanguage, speechLocales } from '../localization/languages'
 import type { Locale } from '../localization/languages'
 import { createUtterance } from './browserSpeech'
+import { voiceQuery } from '../customer/customerApi'
+import type { VoiceReport as Report } from '../customer/customerApi'
+import VoiceReport from './VoiceReport'
 import { useRecognition } from './useRecognition'
 
-type Transcript = { text: string; locale: Locale }
+type Transcript = { text: string; locale: Locale; mode: 'entry' | 'report' }
 type Review =
   | { state: 'parsing' | 'parseFailed' | 'precision'; transcript: Transcript }
+  | { state: 'report'; transcript: Transcript; report: Report; answerLanguage: Locale }
   | { state: 'preview' | 'saving' | 'saved' | 'stale' | 'saveFailed'; transcript: Transcript; result: ParseResult; batchId: string }
 
 function BalanceCard({ balance, queryOnly, language }: { balance: PreviewBalance; queryOnly: boolean; language: Locale }) {
@@ -62,11 +66,12 @@ function BalanceCard({ balance, queryOnly, language }: { balance: PreviewBalance
 export default function VoiceEntry({ language }: { language: Locale }) {
   const { t } = useTranslation()
   const [speechLanguage, setSpeechLanguage] = useState(() => readLanguage('speech'))
+  const [mode, setMode] = useState<Transcript['mode']>('entry')
   const [settings, setSettings] = useState(false)
   const [review, setReview] = useState<Review>()
   const parsing = useRef<AbortController>(null)
   const saving = useRef(false)
-  const capture = useRecognition((text, locale) => void parse({ text, locale }))
+  const capture = useRecognition((text, locale) => void parse({ text, locale, mode }))
   const { data: customers, retry: reloadCustomers } = useLoad(api.customers)
   const { data: receipts, retry: reloadReceipts } = useLoad(api.receipts)
 
@@ -78,6 +83,11 @@ export default function VoiceEntry({ language }: { language: Locale }) {
     parsing.current = controller
     setReview({ state: 'parsing', transcript })
     try {
+      if (transcript.mode === 'report') {
+        const report = await voiceQuery(transcript.text, language, transcript.locale, controller.signal)
+        if (!controller.signal.aborted) setReview({ state: 'report', transcript, report, answerLanguage: language })
+        return
+      }
       const result = await api.parse(transcript.text, language, transcript.locale, controller.signal)
       if (!controller.signal.aborted) {
         setReview({ state: 'preview', transcript, result, batchId: crypto.randomUUID() })
@@ -118,72 +128,59 @@ export default function VoiceEntry({ language }: { language: Locale }) {
   const micLabel = status === 'recording' ? t('speak.stop') : status === 'idle' ? t('speak.button') : t('speak.cancelCapture')
   const micAction = status === 'recording' ? capture.stop : status === 'idle' ? () => capture.start(speechLanguage) : capture.cancel
   const result = review && 'result' in review ? review.result : undefined
+  const report = review?.state === 'report' ? review.report : undefined
+  const detectedLanguage = report?.detected_language ?? result?.detected_language
   const queryOnly = result?.actions.every(({ intent }) => intent === 'BALANCE_QUERY') ?? false
+
+  const mic = (
+      <section className="bolo-card card" data-state={status} aria-labelledby="bolo-title">
+        <div className="mic-stage" data-state={status}>
+          <span className="mic-ring" aria-hidden="true" />
+          <span className="mic-ring mic-ring-late" aria-hidden="true" />
+          <button type="button" className="mic-control" aria-label={micLabel} onClick={micAction} disabled={!capture.supported}
+            data-recording={status === 'recording'}>
+            {status === 'recording' ? <Square size={30} fill="currentColor" aria-hidden="true" />
+              : status === 'requesting' || status === 'processing' ? <LoaderCircle size={40} className="spinner" aria-hidden="true" />
+                : <Mic size={44} strokeWidth={2} aria-hidden="true" />}
+          </button>
+        </div>
+        <h1 id="bolo-title">{t(mode === 'report' ? 'reports.title' : 'speak.instruction')}</h1>
+        {status === 'idle' ? <p className="speak-support">{t(mode === 'report' ? 'reports.support' : 'speak.support')}</p>
+          : <p className="speak-status" role="status">
+            {status === 'recording' && <span className="listen-bars" aria-hidden="true"><span /><span /><span /><span /><span /></span>}
+            {t(status === 'requesting' ? 'speak.permission' : status === 'recording' ? 'speak.recording' : 'speak.finishing')}
+          </p>}
+        {status === 'idle' ? (
+          <p className="example-line"><span>{t('speak.exampleLabel')}</span> “{t(mode === 'report' ? 'reports.examplePayments' : 'speak.example')}”</p>
+        ) : (
+          <p className="live-transcript" lang={speechLanguage} aria-live="polite" data-empty={!capture.interim}>
+            {capture.interim}
+          </p>
+        )}
+        <div className="filter-chips portal-voice-modes" role="group" aria-label={t('reports.mode')}>
+          <button type="button" aria-pressed={mode === 'entry'} disabled={status !== 'idle'}
+            onClick={() => setMode('entry')}>{t('reports.recordEntry')}</button>
+          <button type="button" aria-pressed={mode === 'report'} disabled={status !== 'idle'}
+            onClick={() => setMode('report')}>{t('reports.askReports')}</button>
+        </div>
+        {mode === 'report' && status === 'idle' && <details className="interpretation portal-report-examples">
+          <summary>{t('reports.examples')}</summary>
+          <ul>{(['examplePayments', 'exampleCredit', 'exampleCustomer', 'exampleHighest', 'exampleCount'] as const)
+            .map(key => <li key={key}>{t(`reports.${key}`)}</li>)}</ul>
+        </details>}
+        <button type="button" className="speech-setting" onClick={() => setSettings(true)} disabled={status !== 'idle'}>
+          {t('speak.speechSetting', { language: languageNames[speechLanguage].speech })}
+        </button>
+      </section>
+  )
 
   return (
     <div className="speak-page">
       {Array.isArray(customers) && customers.length > 0
         ? <Dashboard customers={customers} receipts={Array.isArray(receipts) ? receipts : undefined} language={language}>
-      <section className="bolo-card card" data-state={status} aria-labelledby="bolo-title">
-        <div className="mic-stage" data-state={status}>
-          <span className="mic-ring" aria-hidden="true" />
-          <span className="mic-ring mic-ring-late" aria-hidden="true" />
-          <button type="button" className="mic-control" aria-label={micLabel} onClick={micAction} disabled={!capture.supported}
-            data-recording={status === 'recording'}>
-            {status === 'recording' ? <Square size={30} fill="currentColor" aria-hidden="true" />
-              : status === 'requesting' || status === 'processing' ? <LoaderCircle size={40} className="spinner" aria-hidden="true" />
-                : <Mic size={44} strokeWidth={2} aria-hidden="true" />}
-          </button>
-        </div>
-        <h1 id="bolo-title">{t('speak.instruction')}</h1>
-        {status === 'idle' ? <p className="speak-support">{t('speak.support')}</p>
-          : <p className="speak-status" role="status">
-            {status === 'recording' && <span className="listen-bars" aria-hidden="true"><span /><span /><span /><span /><span /></span>}
-            {t(status === 'requesting' ? 'speak.permission' : status === 'recording' ? 'speak.recording' : 'speak.finishing')}
-          </p>}
-        {status === 'idle' ? (
-          <p className="example-line"><span>{t('speak.exampleLabel')}</span> “{t('speak.example')}”</p>
-        ) : (
-          <p className="live-transcript" lang={speechLanguage} aria-live="polite" data-empty={!capture.interim}>
-            {capture.interim}
-          </p>
-        )}
-        <button type="button" className="speech-setting" onClick={() => setSettings(true)} disabled={status !== 'idle'}>
-          {t('speak.speechSetting', { language: languageNames[speechLanguage].speech })}
-        </button>
-      </section>
+          {mic}
         </Dashboard>
-        : <>
-          <p className="speak-greeting">{t('speak.greeting')}</p>
-      <section className="bolo-card card" data-state={status} aria-labelledby="bolo-title">
-        <div className="mic-stage" data-state={status}>
-          <span className="mic-ring" aria-hidden="true" />
-          <span className="mic-ring mic-ring-late" aria-hidden="true" />
-          <button type="button" className="mic-control" aria-label={micLabel} onClick={micAction} disabled={!capture.supported}
-            data-recording={status === 'recording'}>
-            {status === 'recording' ? <Square size={30} fill="currentColor" aria-hidden="true" />
-              : status === 'requesting' || status === 'processing' ? <LoaderCircle size={40} className="spinner" aria-hidden="true" />
-                : <Mic size={44} strokeWidth={2} aria-hidden="true" />}
-          </button>
-        </div>
-        <h1 id="bolo-title">{t('speak.instruction')}</h1>
-        {status === 'idle' ? <p className="speak-support">{t('speak.support')}</p>
-          : <p className="speak-status" role="status">
-            {status === 'recording' && <span className="listen-bars" aria-hidden="true"><span /><span /><span /><span /><span /></span>}
-            {t(status === 'requesting' ? 'speak.permission' : status === 'recording' ? 'speak.recording' : 'speak.finishing')}
-          </p>}
-        {status === 'idle' ? (
-          <p className="example-line"><span>{t('speak.exampleLabel')}</span> “{t('speak.example')}”</p>
-        ) : (
-          <p className="live-transcript" lang={speechLanguage} aria-live="polite" data-empty={!capture.interim}>
-            {capture.interim}
-          </p>
-        )}
-        <button type="button" className="speech-setting" onClick={() => setSettings(true)} disabled={status !== 'idle'}>
-          {t('speak.speechSetting', { language: languageNames[speechLanguage].speech })}
-        </button>
-      </section>
-        </>}
+        : <><p className="speak-greeting">{t('speak.greeting')}</p>{mic}</>}
       {!capture.supported && <p className="notice" role="status">{t('speak.unsupported')}</p>}
       {capture.error && <p className="notice notice-error" role="alert">{t(capture.error)}</p>}
       {settings && <Sheet title={t('voice.speechLanguage')} close={() => setSettings(false)}>
@@ -195,7 +192,7 @@ export default function VoiceEntry({ language }: { language: Locale }) {
           }} />
         <p className="notice">{t('speak.speechPrivacy')}</p>
       </Sheet>}
-      {review && <Sheet title={t(review.state === 'saved' ? 'speak.saved' : 'speak.review')}
+      {review && <Sheet title={t(review.state === 'saved' ? 'speak.saved' : review.transcript.mode === 'report' ? 'reports.title' : 'speak.review')}
         close={closeReview} locked={review.state === 'saving'}>
         {review.state === 'saved' ? (
           <div className="saved-state">
@@ -208,19 +205,20 @@ export default function VoiceEntry({ language }: { language: Locale }) {
             <div className="chat-thread">
               <figure className="bubble-user">
                 <figcaption className="label">{t('speak.original')}</figcaption>
-                <blockquote lang={result?.detected_language ?? review.transcript.locale}>{review.transcript.text}</blockquote>
-                {result && <p className="subtle">{t('speak.detected')}: {t(
-                  result.detected_language ? `detected.${result.detected_language}` : 'speak.unknown',
+                <blockquote lang={detectedLanguage ?? review.transcript.locale}>{report?.original_transcript ?? review.transcript.text}</blockquote>
+                {(result || report) && <p className="subtle">{t('speak.detected')}{' · '}{t(
+                  detectedLanguage ? `detected.${detectedLanguage}` : 'speak.unknown',
                 )}</p>}
               </figure>
             </div>
             {review.state === 'parsing' && <>
               <p className="subtle">{t('speak.received')}</p>
-              <Loading text={t('speak.parsing')} rows={2} />
+              <Loading text={t(review.transcript.mode === 'report' ? 'reports.loading' : 'speak.parsing')} rows={2} />
             </>}
             {(review.state === 'parseFailed' || review.state === 'precision') && (
-              <p className="notice notice-error" role="alert">{t(review.state === 'precision' ? 'common.precision' : 'speak.parseFailed')}</p>
+              <p className="notice notice-error" role="alert">{t(review.state === 'precision' ? 'common.precision' : review.transcript.mode === 'report' ? 'reports.failed' : 'speak.parseFailed')}</p>
             )}
+            {review.state === 'report' && <VoiceReport report={review.report} language={review.answerLanguage} />}
             {result?.clarification && (
               <div className="notice notice-error bubble-app" role="alert">
                 <p><strong>{t('clarify.heading')}</strong></p>
@@ -245,7 +243,7 @@ export default function VoiceEntry({ language }: { language: Locale }) {
               <p className="status-chip amber">{t('speak.awaiting')}</p>}
             <div className="sheet-actions">
               <button className="button button-secondary" type="button" onClick={closeReview} disabled={review.state === 'saving'}>
-                <X size={17} aria-hidden="true" />{t(queryOnly && !result?.clarification ? 'common.done' : 'common.cancel')}
+                <X size={17} aria-hidden="true" />{t(report || (queryOnly && !result?.clarification) ? 'common.done' : 'common.cancel')}
               </button>
               {review.state === 'stale' || review.state === 'parseFailed' ? (
                 <button className="button button-primary" type="button" onClick={() => void parse(review.transcript)}>{t('speak.reviewAgain')}</button>
