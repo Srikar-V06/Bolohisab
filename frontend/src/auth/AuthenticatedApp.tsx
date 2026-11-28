@@ -1,5 +1,5 @@
 import { LogOut } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import App from '../App'
 import { ApiError, authApi, onSessionEvent, setSessionCsrf } from '../api'
@@ -7,6 +7,8 @@ import type { Account, Role } from '../api'
 import AuthFrame from './AuthFrame'
 import CustomerAccount from './CustomerAccount'
 import SignIn from './SignIn'
+import { replaceInvitationLocation } from '../customer/invitationLocation'
+import { InvitationNotice, useInvitation } from '../customer/useInvitation'
 import './auth.css'
 
 type AuthState = { screen: 'checking' | 'offline' } | { screen: 'login'; expired: boolean }
@@ -21,6 +23,12 @@ export default function AuthenticatedApp() {
   const [signingOut, setSigningOut] = useState(false)
   const [notice, setNotice] = useState<'csrfRefreshed' | 'logoutFailed'>()
   const sessionChannel = useRef<BroadcastChannel>(null)
+
+  const finishInvitation = useCallback((path: string) => {
+    replaceInvitationLocation(path)
+    setRoute(path)
+  }, [])
+  const invitation = useInvitation(state.screen === 'active' ? state.account : undefined, finishInvitation)
 
   useEffect(() => {
     const hashChanged = () => setRoute(window.location.hash)
@@ -89,8 +97,10 @@ export default function AuthenticatedApp() {
       throw new ApiError('ROLE_MISMATCH')
     }
     setSessionCsrf(token)
-    if (role === 'CUSTOMER') go('#customer')
-    else if (!shopRoutes.has(window.location.hash)) go('#speak')
+    if (!invitation.token) {
+      if (account.role === 'CUSTOMER') go('#customer')
+      else if (!shopRoutes.has(window.location.hash)) go('#speak')
+    }
     setState({ screen: 'active', account })
     sessionChannel.current?.postMessage('changed')
   }
@@ -102,6 +112,7 @@ export default function AuthenticatedApp() {
     try {
       await authApi.logout()
       setSessionCsrf()
+      invitation.disconnect()
       go('')
       setState({ screen: 'login', expired: false })
       sessionChannel.current?.postMessage('changed')
@@ -124,7 +135,8 @@ export default function AuthenticatedApp() {
       setRevision(value => value + 1)
     }}>{t('common.retry')}</button>
   </AuthFrame>
-  if (state.screen === 'login') return <SignIn expired={state.expired} login={login} />
+  if (state.screen === 'login') return <SignIn expired={state.expired} login={login}
+    customerInvitation={Boolean(invitation.token)} invitation={<InvitationNotice invitation={invitation} />} />
   if (state.screen !== 'active') return null
 
   const { account } = state
@@ -137,8 +149,18 @@ export default function AuthenticatedApp() {
   </div>
   const shopkeeper = account.role === 'SHOPKEEPER'
   const customer = account.role === 'CUSTOMER'
+  if (shopkeeper && invitation.token) return <AuthFrame>
+    <h1 className="auth-title">{t('invitation.wrongRole')}</h1>
+    <p className="notice">{t('invitation.switchAccount')}</p>
+    <div className="auth-unauthorized-actions">
+      {actions}
+      <button type="button" className="button button-secondary" onClick={invitation.leave}>{t('auth.backToAccount')}</button>
+    </div>
+  </AuthFrame>
   if (shopkeeper && shopRoutes.has(route)) return <App key={account.id} accountActions={actions} />
-  if (customer && (!route || route === '#customer')) return <CustomerAccount key={account.id} account={account} actions={actions} />
+  if (customer && (invitation.token || !route || route === '#customer')) return <CustomerAccount
+    key={account.id + (invitation.outcome?.type === 'success' ? '-linked' : '')} account={account} actions={actions}
+    invitation={<InvitationNotice invitation={invitation} customer />} />
   return <AuthFrame>
     <h1 className="auth-title">{t('auth.unauthorized')}</h1>
     <div className="auth-unauthorized-actions">

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -39,12 +39,15 @@ export function useLoad<T>(load: (signal: AbortSignal) => Promise<T>) {
   useEffect(() => {
     const controller = new AbortController()
     setError(undefined)
-    load(controller.signal).then(setData, (cause: unknown) => {
+    load(controller.signal).then(value => {
+      if (!controller.signal.aborted) setData(value)
+    }, (cause: unknown) => {
       if (!controller.signal.aborted) setError(cause)
     })
     return () => controller.abort()
   }, [load, revision])
-  return { data, error, setData, retry: () => setRevision((value) => value + 1) }
+  const retry = useCallback(() => setRevision(value => value + 1), [])
+  return { data, error, setData, retry }
 }
 
 export function Loading({ text, rows = 4 }: { text: string; rows?: number }) {
