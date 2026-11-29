@@ -1,6 +1,7 @@
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from auth_test_support import authenticate_existing_shop
@@ -50,6 +51,23 @@ class NumberParserTest(unittest.TestCase):
         with self.assertRaises(AmountError) as context:
             parse_amount_paise("₹")
         self.assertTrue(context.exception.missing)
+
+    def test_scaled_amounts_use_exact_integer_paise(self) -> None:
+        for value, expected in (
+            ("1 lakh rupees", 10_000_000),
+            ("a lakh rupees", 10_000_000),
+            ("ek lakh rupaye", 10_000_000),
+            ("एक लाख रुपये", 10_000_000),
+            ("₹१.२५ लाख", 12_500_000),
+            ("2 crores", 2_000_000_000),
+            ("one billion rupees", 100_000_000_000),
+            ("१ अरब रुपये", 100_000_000_000),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(parse_amount_paise(value), expected)
+        for value in ("lakh", "-1 lakh", "0 billion", "1.2.3 lakh", "92233721 billion"):
+            with self.subTest(value=value), self.assertRaises(AmountError):
+                parse_amount_paise(value)
 
 
 class VoiceParserTest(unittest.TestCase):
@@ -157,6 +175,29 @@ class VoiceApiTest(unittest.TestCase):
                 self.assertEqual((action["intent"], action["customer"]["name"], action["amount_paise"], action["payment_method"]),
                                  (intent, name, amount, method))
 
+    def test_customer_gave_large_payments_preview_with_exact_amounts(self) -> None:
+        with ledger_session(self.path, write=True) as ledger:
+            pranav = ledger.create_customer(DEFAULT_SHOP_ID, "Pranav")
+        for transcript, amount, method in (
+            ("pranav gave 1 billion rupees", 100_000_000_000, None),
+            ("pranav gave 1 lakh rupees", 10_000_000, None),
+            ("Pranav gave me one lakh rupees in cash.", 10_000_000, "CASH"),
+            ("Pranav gave Rs 50 cash", 5_000, "CASH"),
+            ("Pranav ne ek lakh rupaye diye", 10_000_000, None),
+        ):
+            with self.subTest(transcript=transcript):
+                result = self.parse(transcript)
+                self.assertEqual(result["status"], "REVIEW_REQUIRED", result)
+                self.assertTrue(result["requires_confirmation"])
+                self.assertEqual(result["actions"], [{
+                    "intent": "PAYMENT", "customer": {"id": pranav.id, "name": pranav.name},
+                    "amount_paise": amount, "payment_method": method,
+                }])
+                self.assertEqual(result["balances"][0]["updated_balance_paise"], -amount)
+        self.assert_clarification(self.parse("I gave Pranav 1 lakh rupees"), "MISSING_INTENT")
+        self.assert_clarification(self.parse("Pranav gave 1 lakh rupees to Suresh"), "INVALID_AMOUNT")
+        self.assertEqual(self.client.get(f"/api/customers/{pranav.id}/ledger").json(), [])
+
     def test_ambiguous_prefix_reports_candidates_and_full_name_resolves(self) -> None:
         with ledger_session(self.path, write=True) as ledger:
             larger = ledger.create_customer(DEFAULT_SHOP_ID, "Ramesh Sharma")
@@ -169,6 +210,58 @@ class VoiceApiTest(unittest.TestCase):
         ])
         full = self.parse("रमेश शर्मा के खाते में 500 रुपये उधार लिख दो।")
         self.assertEqual(full["actions"][0]["customer"], {"id": larger.id, "name": larger.name})
+
+    def test_unknown_customer_can_be_added_then_reviewed_without_writing_the_ledger(self) -> None:
+        command = "Record ₹450 credit for Asha Verma."
+        unresolved = self.parse(command)
+        self.assert_clarification(unresolved, "CUSTOMER_NOT_FOUND")
+        self.assertEqual(unresolved["clarification"]["unmatched_customer_name"], "Asha Verma")
+        self.assertNotIn("Asha Verma", [record["name"] for record in self.client.get("/api/customers").json()])
+        added = self.client.post("/api/customers", json={"name": "Asha Verma"})
+        self.assertEqual(added.status_code, 201)
+        customer_id = added.json()["id"]
+        preview = self.parse(command)
+        self.assertEqual(preview["status"], "REVIEW_REQUIRED")
+        self.assertEqual(preview["balances"][0]["previous_balance_paise"], 0)
+        self.assertEqual(preview["actions"][0]["customer"]["id"], customer_id)
+        self.assertEqual(self.client.get(f"/api/customers/{customer_id}/ledger").json(), [])
+
+    def test_partial_name_requires_a_choice_and_can_create_a_separate_customer(self) -> None:
+        with ledger_session(self.path, write=True) as ledger:
+            existing = ledger.create_customer(DEFAULT_SHOP_ID, "Mohan Kumar")
+        transcript = "Mohan took hundred rupees in credit"
+        result = self.parse(transcript)
+        self.assert_clarification(result, "CUSTOMER_NAME_INCOMPLETE")
+        self.assertEqual(result["clarification"]["candidates"], [{"id": existing.id, "name": existing.name}])
+        self.assertEqual(result["clarification"]["unmatched_customer_name"], "Mohan")
+
+        wrong_choice = self.client.post("/api/voice/parse", json={
+            "original_transcript": transcript, "customer_choices": {"1": self.suresh.id},
+        })
+        self.assertEqual(wrong_choice.status_code, 422)
+        self.assertEqual(wrong_choice.json()["detail"], "INVALID_CUSTOMER_CHOICE")
+        chosen = self.parse(transcript, customer_choices={"1": existing.id})
+        self.assertEqual(chosen["actions"][0]["customer"]["id"], existing.id)
+        self.assertEqual(self.client.get(f"/api/customers/{existing.id}/ledger").json(), [])
+
+        added = self.client.post("/api/customers", json={"name": "Mohan"})
+        self.assertEqual(added.status_code, 201)
+        new_id = added.json()["id"]
+        preview = self.parse(transcript, customer_choices={"1": new_id})
+        self.assertEqual(preview["actions"][0]["customer"]["id"], new_id)
+        payload = {
+            "original_transcript": transcript,
+            "batch_id": str(uuid4()),
+            "actions": [{"customer_id": new_id, "intent": "CREDIT", "amount_paise": 10_000}],
+            "previous_balances": {str(new_id): 0},
+        }
+        unchecked = self.client.post("/api/voice/confirm", json=payload)
+        self.assertEqual(unchecked.status_code, 409)
+        saved = self.client.post("/api/voice/confirm", json={**payload, "customer_choices": {"1": new_id}})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()["original_transcript"], transcript)
+        self.assertEqual(saved.json()["entries"][0]["customer_id"], new_id)
+        self.assertEqual(self.client.get(f"/api/customers/{existing.id}/ledger").json(), [])
 
     def test_unknown_missing_and_uncertain_input_requests_clarification(self) -> None:
         for text, code in (

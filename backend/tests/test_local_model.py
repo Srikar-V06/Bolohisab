@@ -41,7 +41,9 @@ PEOPLE = [RAMESH, SUNITA]
 class LocalModelTest(unittest.TestCase):
     def test_rules_win_and_the_model_is_not_called(self) -> None:
         model = StubModel(act("PAYMENT", "Ramesh", "999"))
-        action, = parse_transcript("Ramesh 450 credit", PEOPLE, fallback=model)
+        with self.assertRaisesRegex(ClarificationRequired, "CUSTOMER_NAME_INCOMPLETE"):
+            parse_transcript("Ramesh 450 credit", PEOPLE, fallback=model)
+        action, = parse_transcript("Ramesh 450 credit", PEOPLE, fallback=model, customer_choices={1: RAMESH.id})
         self.assertEqual((action.intent, action.amount_paise), (Intent.CREDIT, 45000))
         self.assertEqual(model.calls, 0)
 
@@ -55,6 +57,7 @@ class LocalModelTest(unittest.TestCase):
             ("Sunita will pay 300 next week", act("PAYMENT", "Sunita", "300")),
             ("Ramesh Kumar need to send 500 to me", act("PAYMENT", "Ramesh Kumar", "500")),
             ("I need to give Ramesh 200", act("CREDIT", "Ramesh", "200")),
+            ("I gave Ramesh 1 lakh rupees", act("PAYMENT", "Ramesh", "1 lakh")),
             ("mujhe Ramesh ko 200 dene hain", act("CREDIT", "Ramesh", "200")),
         ):
             with self.subTest(text=text), self.assertRaises(ClarificationRequired):
@@ -62,12 +65,24 @@ class LocalModelTest(unittest.TestCase):
 
     def test_model_reads_free_speech_and_the_app_parses_the_amount(self) -> None:
         text = "Ramesh bhaiya ne aaj 200 de diye cash mein"
-        action, = parse_transcript(text, PEOPLE, fallback=StubModel(act("PAYMENT", "Ramesh bhaiya", "200", "cash")))
+        action, = parse_transcript(text, PEOPLE, fallback=StubModel(act("PAYMENT", "Ramesh bhaiya", "200", "cash")),
+                                   customer_choices={1: RAMESH.id})
         self.assertEqual((action.intent, action.customer, action.amount_paise, action.payment_method),
                          (Intent.PAYMENT, RAMESH, 20000, PaymentMethod.CASH))
         hindi = "रमेश को साढ़े चार सौ का सामान उधार में दे दिया था"
-        action, = parse_transcript(hindi, PEOPLE, fallback=StubModel(act("CREDIT", "रमेश", "साढ़े चार सौ")))
+        action, = parse_transcript(hindi, PEOPLE, fallback=StubModel(act("CREDIT", "रमेश", "साढ़े चार सौ")),
+                                   customer_choices={1: RAMESH.id})
         self.assertEqual((action.customer, action.amount_paise), (RAMESH, 45000))
+
+    def test_model_must_include_the_complete_scaled_amount(self) -> None:
+        for spoken, partial, paise in (("1 lakh", "1", 10_000_000), ("one billion", "one", 100_000_000_000)):
+            with self.subTest(spoken=spoken):
+                text = f"Ramesh Kumar handed over {spoken} rupees"
+                with self.assertRaisesRegex(ClarificationRequired, "MISSING_INTENT"):
+                    parse_transcript(text, PEOPLE, fallback=StubModel(act("PAYMENT", "Ramesh Kumar", partial)))
+                action, = parse_transcript(text, PEOPLE,
+                                           fallback=StubModel(act("PAYMENT", "Ramesh Kumar", spoken)))
+                self.assertEqual(action.amount_paise, paise)
 
     def test_words_the_shopkeeper_did_not_say_are_rejected(self) -> None:
         text = "Ramesh bhaiya ne kal wale paise de diye"
@@ -77,7 +92,8 @@ class LocalModelTest(unittest.TestCase):
                 parse_transcript(text, PEOPLE, fallback=StubModel(proposal))
         # An added currency marker is harmless; an unsaid payment method is dropped, not recorded.
         action, = parse_transcript("Ramesh ne 200 bheje", PEOPLE,
-                                   fallback=StubModel(act("PAYMENT", "Ramesh", "Rs 200", "UPI")))
+                                   fallback=StubModel(act("PAYMENT", "Ramesh", "Rs 200", "UPI")),
+                                   customer_choices={1: RAMESH.id})
         self.assertEqual((action.amount_paise, action.payment_method), (20000, None))
 
     def test_unclear_amount_and_unknown_customer_still_ask_again(self) -> None:
@@ -97,12 +113,13 @@ class LocalModelTest(unittest.TestCase):
         with TemporaryDirectory() as folder, TestClient(create_app(Path(folder) / "db.sqlite3", model)) as client:
             authenticate_existing_shop(client, Path(folder) / "db.sqlite3")
             with ledger_session(Path(folder) / "db.sqlite3", write=True) as ledger:
-                ledger.create_customer(DEFAULT_SHOP_ID, "Sunita Devi")
+                customer = ledger.create_customer(DEFAULT_SHOP_ID, "Sunita Devi")
             text = "Sunita didi ka 300 wala maal khate mein chadha do"
-            preview = client.post("/api/voice/parse", json={"transcript": text, "interface_language": "en-IN"}).json()
+            request = {"transcript": text, "interface_language": "en-IN", "customer_choices": {"1": customer.id}}
+            preview = client.post("/api/voice/parse", json=request).json()
             self.assertEqual(preview["status"], "REVIEW_REQUIRED")
             saved = client.post("/api/voice/confirm", json={
-                "transcript": text, "interface_language": "en-IN",
+                **request,
                 "batch_id": "3f0e8d36-1f5e-4c55-9d1e-6d0a6f2f6a10",
                 "actions": [{"customer_id": a["customer"]["id"], "intent": a["intent"], "amount_paise": a["amount_paise"]}
                             for a in preview["actions"]],

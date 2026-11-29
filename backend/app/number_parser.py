@@ -34,6 +34,18 @@ _TAILS = {
     "assi": 80, "अस्सी": 80, "eighty": 80,
     "nabbe": 90, "नब्बे": 90, "ninety": 90,
 }
+_SCALE_MULTIPLIERS = {
+    "thousand": 1_000, "hazaar": 1_000, "hazar": 1_000, "हज़ार": 1_000, "हजार": 1_000,
+    "lakh": 100_000, "lakhs": 100_000, "lac": 100_000, "lacs": 100_000, "लाख": 100_000,
+    "million": 1_000_000, "मिलियन": 1_000_000,
+    "crore": 10_000_000, "crores": 10_000_000, "karod": 10_000_000, "करोड़": 10_000_000,
+    "billion": 1_000_000_000, "बिलियन": 1_000_000_000, "arab": 1_000_000_000, "अरब": 1_000_000_000,
+}
+_SCALE_COEFFICIENTS = {**_TAILS, "a": 1}
+_SCALED_AMOUNT = re.compile(
+    rf"(?<![\w.,])([+-]?\d[\d,]*(?:\.\d+)?|{'|'.join(_SCALE_COEFFICIENTS)}) "
+    rf"({'|'.join(_SCALE_MULTIPLIERS)})(?!\w)"
+)
 _HUNDREDS = {"sau", "so", "सौ", "hundred"}
 _QUARTERS = {
     "sawa": 25, "sava": 25, "सवा": 25,
@@ -85,6 +97,11 @@ def parse_amount_paise(expression: str) -> int:
     if not value:
         raise AmountError(missing=True)
 
+    multiplier = 1
+    scaled = _SCALED_AMOUNT.fullmatch(value)
+    if scaled:
+        value, scale = scaled.groups()
+        multiplier = _SCALE_MULTIPLIERS[scale]
     numeric = _DIGITS.fullmatch(value)
     if numeric:
         whole, fraction = numeric.groups()
@@ -93,10 +110,11 @@ def parse_amount_paise(expression: str) -> int:
             raise AmountError()
         paise = int(digits) * 100 + int((fraction or "").ljust(2, "0"))
     else:
-        rupees = _spoken_rupees(value)
+        rupees = _SCALE_COEFFICIENTS.get(value) if scaled else _spoken_rupees(value)
         if rupees is None:
             raise AmountError()
         paise = rupees * 100
+    paise *= multiplier
     if not 1 <= paise <= MAX_SQLITE_INTEGER:
         raise AmountError()
     return paise

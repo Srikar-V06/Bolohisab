@@ -1,5 +1,5 @@
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
@@ -26,6 +26,7 @@ class ClarificationCode(StrEnum):
     INVALID_AMOUNT = "INVALID_AMOUNT"
     MISSING_CUSTOMER = "MISSING_CUSTOMER"
     CUSTOMER_NOT_FOUND = "CUSTOMER_NOT_FOUND"
+    CUSTOMER_NAME_INCOMPLETE = "CUSTOMER_NAME_INCOMPLETE"
     AMBIGUOUS_CUSTOMER = "AMBIGUOUS_CUSTOMER"
 
 
@@ -33,11 +34,17 @@ class ClarificationRequired(ValueError):
     def __init__(
         self, code: ClarificationCode, clause_index: int,
         candidates: Sequence[CustomerIdentity] = (),
+        *, unmatched_customer_name: str | None = None,
     ) -> None:
         self.code = code
         self.clause_index = clause_index
         self.candidates = tuple(candidates)
+        self.unmatched_customer_name = unmatched_customer_name
         super().__init__(code.value)
+
+
+class InvalidCustomerChoice(ValueError):
+    pass
 
 
 @dataclass(frozen=True)
@@ -75,6 +82,7 @@ _CASH = {"cash", "nakad", "nagad", "नकद", "नगद", "कैश"}
 _UPI = {"upi", "u p i", "यूपीआई", "यू पी आई"}
 _METHOD = r"(?P<method>" + "|".join(sorted(_CASH | _UPI)) + r")"
 _EN_METHOD = rf"(?: (?:by|via|in|with) {_METHOD})?"
+_SHOP_GAVE = r"(?:i|we|you)(?: \w+)* gave\b"
 _EN_RECORD = r"(?:record|log|add) (?:a )?"
 _PRONOUNS = {"he", "she", "they", "him", "her", "them", "usne", "unhone", "उसने", "उन्होंने"}
 _SPLIT_CLAUSES = re.compile(r" *[;।] *| +(?:aur|और|and(?: then)?) +", re.IGNORECASE)
@@ -87,6 +95,11 @@ _RULES = (
     (Intent.PAYMENT, rf"{_EN_RECORD}{_AMOUNT}\s*payment(?: for {_NAME})?{_EN_METHOD}"),
     (Intent.PAYMENT, rf"{_EN_RECORD}payment(?: of (?P<amount>.+?))?(?: for {_NAME})?{_EN_METHOD}"),
     (Intent.PAYMENT, rf"{_NAME} paid(?: (?P<amount>.+?))??{_EN_METHOD}"),
+    (
+        Intent.PAYMENT,
+        rf"(?!{_SHOP_GAVE}){_NAME} gave(?: (?:me|us))?(?: (?P<amount>.+?))??"
+        rf"(?: to (?:me|us))?(?: (?:(?:by|via|in|with) )?{_METHOD})?",
+    ),
     (Intent.PAYMENT, rf"received {_AMOUNT}\s*from {_NAME}{_EN_METHOD}"),
     (
         Intent.PAYMENT,
@@ -311,23 +324,38 @@ def _recognize(transcript: str, customers: Sequence[CustomerIdentity] = ()) -> t
 def _resolve_customer(
     draft: UnresolvedAction, customers: Sequence[CustomerIdentity],
     previous: dict[int, CustomerIdentity], index: int,
+    *, choice: int | None = None, require_full_name: bool = False,
 ) -> CustomerIdentity:
     name = draft.customer_name
+    unmatched_name = None
     if not name or not name.strip():
         if draft.refers_to_previous_customer is not True or not previous:
             raise ClarificationRequired(ClarificationCode.MISSING_CUSTOMER, index)
-        if len(previous) == 1:
-            return next(iter(previous.values()))
-        raise ClarificationRequired(ClarificationCode.AMBIGUOUS_CUSTOMER, index, list(previous.values()))
+        matches = list(previous.values())
+    else:
+        key = _name_key(name)
+        if not key:
+            raise ClarificationRequired(ClarificationCode.MISSING_CUSTOMER, index)
+        matching_names = [(customer, _name_key(customer.name)) for customer in customers]
+        matches = [customer for customer, full_name in matching_names if full_name[:len(key)] == key]
+        if not matches:
+            if choice is not None:
+                raise InvalidCustomerChoice()
+            raise ClarificationRequired(ClarificationCode.CUSTOMER_NOT_FOUND, index, unmatched_customer_name=name)
+        if not any(full_name == key for _, full_name in matching_names):
+            unmatched_name = name
 
-    key = _name_key(name)
-    if not key:
-        raise ClarificationRequired(ClarificationCode.MISSING_CUSTOMER, index)
-    matches = [customer for customer in customers if _name_key(customer.name)[: len(key)] == key]
-    if not matches:
-        raise ClarificationRequired(ClarificationCode.CUSTOMER_NOT_FOUND, index)
+    if choice is not None:
+        chosen = next((customer for customer in matches if customer.id == choice), None)
+        if chosen is None:
+            raise InvalidCustomerChoice()
+        return chosen
     if len(matches) != 1:
-        raise ClarificationRequired(ClarificationCode.AMBIGUOUS_CUSTOMER, index, matches)
+        raise ClarificationRequired(ClarificationCode.AMBIGUOUS_CUSTOMER, index, matches,
+                                    unmatched_customer_name=unmatched_name)
+    if require_full_name and unmatched_name is not None:
+        raise ClarificationRequired(ClarificationCode.CUSTOMER_NAME_INCOMPLETE, index, matches,
+                                    unmatched_customer_name=unmatched_name)
     return matches[0]
 
 
@@ -335,29 +363,36 @@ def parse_transcript(
     transcript: str, customers: Sequence[CustomerIdentity], *,
     adapter: VoiceUnderstandingAdapter | None = None,
     fallback: VoiceUnderstandingAdapter | None = None,
+    customer_choices: Mapping[int, int] | None = None,
 ) -> list[ParsedAction]:
     """Interpret the whole transcript and resolve each name within the shop's directory.
 
-    `adapter` replaces the rules. `fallback` is consulted only when the rules need clarification
-    (other than a genuinely ambiguous name), and its proposals pass the same validation.
+    `adapter` replaces the rules. `fallback` can interpret the language, but customer selection
+    must be resolved in the shop's directory and confirmed for a partial or ambiguous name.
     """
     proposed = adapter.interpret(transcript) if adapter is not None else None
     if proposed is not None:
-        return _validate(tuple(proposed), customers)
+        return _validate(tuple(proposed), customers, customer_choices or {})
     try:
-        return _validate(_recognize(transcript, customers), customers)
+        return _validate(_recognize(transcript, customers), customers, customer_choices or {})
     except ClarificationRequired as error:
-        if fallback is None or error.code == ClarificationCode.AMBIGUOUS_CUSTOMER:
+        if fallback is None or error.code in (
+            ClarificationCode.AMBIGUOUS_CUSTOMER, ClarificationCode.CUSTOMER_NAME_INCOMPLETE,
+        ):
             raise
         suggested = fallback.interpret(transcript)
         if not suggested:
             raise
-        return _validate(tuple(suggested), customers)
+        return _validate(tuple(suggested), customers, customer_choices or {})
 
 
-def _validate(drafts: tuple[UnresolvedAction, ...], customers: Sequence[CustomerIdentity]) -> list[ParsedAction]:
+def _validate(
+    drafts: tuple[UnresolvedAction, ...], customers: Sequence[CustomerIdentity], customer_choices: Mapping[int, int],
+) -> list[ParsedAction]:
     if not drafts:
         raise ClarificationRequired(ClarificationCode.MISSING_INTENT, 1)
+    if any(index < 1 or index > len(drafts) for index in customer_choices):
+        raise InvalidCustomerChoice()
 
     actions: list[ParsedAction] = []
     previous: dict[int, CustomerIdentity] = {}
@@ -378,7 +413,8 @@ def _validate(drafts: tuple[UnresolvedAction, ...], customers: Sequence[Customer
         if draft.customer_name is not None and not isinstance(draft.customer_name, str):
             raise ClarificationRequired(ClarificationCode.MISSING_CUSTOMER, index)
 
-        customer = _resolve_customer(draft, customers, previous, index)
+        customer = _resolve_customer(draft, customers, previous, index,
+                                     choice=customer_choices.get(index), require_full_name=True)
         previous[customer.id] = customer
         actions.append(ParsedAction(draft.intent, customer, draft.amount_paise, draft.payment_method))
     return actions

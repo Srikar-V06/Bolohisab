@@ -35,7 +35,8 @@ export type VoiceAction = {
   payment_method: PaymentMethod | null
 }
 export type ClarificationCode = 'MISSING_INTENT' | 'MISSING_AMOUNT' | 'INVALID_AMOUNT' | 'MISSING_CUSTOMER'
-  | 'CUSTOMER_NOT_FOUND' | 'AMBIGUOUS_CUSTOMER'
+  | 'CUSTOMER_NOT_FOUND' | 'CUSTOMER_NAME_INCOMPLETE' | 'AMBIGUOUS_CUSTOMER'
+export type CustomerChoices = Record<number, number>
 export type ParseResult = {
   original_transcript: string
   detected_language: SpeechLanguage | null
@@ -43,7 +44,12 @@ export type ParseResult = {
   actions: VoiceAction[]
   balances: PreviewBalance[]
   english_interpretation: string | null
-  clarification: { code: ClarificationCode; candidates: CustomerIdentity[] } | null
+  clarification: {
+    code: ClarificationCode
+    clause_index: number
+    candidates: CustomerIdentity[]
+    unmatched_customer_name?: string | null
+  } | null
 }
 export type ReceiptStatus = 'AWAITING' | 'GENERATED' | 'SENT' | 'CONFIRMED' | 'DISPUTED'
 export type DisputeDecision = 'APPROVED' | 'REJECTED'
@@ -179,14 +185,17 @@ export const authApi = {
 
 export const api = {
   customers: (signal?: AbortSignal) => request<Customer[]>('/customers', { signal }),
+  createCustomer: (name: string, signal: AbortSignal) => post<Customer>('/customers', { name }, signal),
   ledger: (id: number, cursor: string | null, signal: AbortSignal) => {
     const query = new URLSearchParams({ limit: '5' })
     if (cursor) query.set('cursor', cursor)
     return request<LedgerPage>(`/customers/${id}/ledger?${query}`, { signal })
   },
-  parse: (original_transcript: string, interface_language: Locale, speech_language: Locale, signal: AbortSignal) =>
-    post<ParseResult>('/voice/parse', { original_transcript, interface_language, speech_language }, signal),
-  confirm: (result: ParseResult, batch_id: string) => {
+  parse: (
+    original_transcript: string, interface_language: Locale, speech_language: Locale, signal: AbortSignal,
+    customer_choices?: CustomerChoices,
+  ) => post<ParseResult>('/voice/parse', { original_transcript, interface_language, speech_language, customer_choices }, signal),
+  confirm: (result: ParseResult, batch_id: string, customer_choices?: CustomerChoices) => {
     const actions = result.actions.flatMap(({ customer, intent, amount_paise, payment_method }) =>
       intent === 'BALANCE_QUERY' ? [] : [{ customer_id: customer.id, intent, amount_paise, payment_method }],
     )
@@ -194,7 +203,9 @@ export const api = {
     const previous_balances = Object.fromEntries(result.balances
       .filter(({ customer }) => ids.has(customer.id))
       .map(({ customer, previous_balance_paise }) => [customer.id, previous_balance_paise]))
-    return post<void>('/voice/confirm', { original_transcript: result.original_transcript, batch_id, actions, previous_balances })
+    return post<void>('/voice/confirm', {
+      original_transcript: result.original_transcript, batch_id, actions, previous_balances, customer_choices,
+    })
   },
   receipts: (signal?: AbortSignal) => request<Receipt[]>('/receipts', { signal }),
   generate: (id: number, language: Locale) => post<Receipt>(`/receipts/${id}`, { language }),
