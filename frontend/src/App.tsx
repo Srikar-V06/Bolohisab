@@ -19,7 +19,7 @@ function getPage() {
   return pages.find(({ id }) => window.location.hash === '#' + id) ?? pages[1]
 }
 
-export default function App({ accountActions }: { accountActions?: ReactNode } = {}) {
+export default function App({ accountActions, storeId }: { accountActions?: ReactNode; storeId?: number } = {}) {
   const { t, i18n } = useTranslation()
   const [page, setPage] = useState(getPage)
   const main = useRef<HTMLElement>(null)
@@ -67,7 +67,7 @@ export default function App({ accountActions }: { accountActions?: ReactNode } =
         </div>
       </header>
       <main className="page-content" id="main-content" ref={main} tabIndex={-1}>
-        <div key={page.id} className="page-enter"><Page language={language} /></div>
+        <div key={page.id} className="page-enter"><Page language={language} storeId={storeId} /></div>
       </main>
       <nav aria-label={t('app.navigation')} className="bottom-nav">
         <div className="brand nav-brand">

@@ -7,6 +7,7 @@ import { initials, money, transactionDate, transactionDays } from './format'
 import type { Locale } from './localization/languages'
 import { LoadError, Loading, useLoad } from './components'
 import ResponsiveDetail from './ResponsiveDetail'
+import CustomerAppAccess from './customer/CustomerAppAccess'
 import { useLedgerHistory } from './useLedgerHistory'
 
 const filters = ['all', 'outstanding', 'settled'] as const
@@ -37,6 +38,7 @@ function CustomerDetail({ customer, language, close }: { customer: Customer; lan
         <p className="subtle">{t('customerList.total')}</p>
         <p className="summary-value font-display">{money(Math.max(0, currentBalance))}</p>
       </div>
+      <CustomerAppAccess customerId={customer.id} language={language} />
       <h3 className="sheet-section">{t('customerList.history')}</h3>
       {entries === undefined ? !error && <Loading rows={5} text={t('common.loading')} />
         : entries.length === 0 ? <p className="notice">{t('customerList.lastEmpty')}</p>

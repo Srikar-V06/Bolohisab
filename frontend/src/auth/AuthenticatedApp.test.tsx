@@ -94,16 +94,21 @@ it('restores a customer session, protects shop routes, and renders scoped ledger
   request.mockImplementation(path => {
     if (path === '/api/auth/me') return response(buyer)
     if (path === '/api/auth/csrf') return csrfResponse()
-    if (path === '/api/customers') return response([{ id: 2, name: 'Anand', shop_id: 6, balance_paise: 1200 }])
-    if (path === '/api/customers/2/ledger?limit=5') return response({ items: [], has_more: false })
-    if (path === '/api/receipts') return response([])
+    if (path === '/api/customer/stores' || path === '/api/customer/stores/6') {
+      const store = { store_id: 6, store_name: 'Anand', store_information: { address: null }, outstanding_balance_paise: 1200, last_transaction_at: null, unread_notification_count: 0 }
+      return response(path.endsWith('/6') ? store : [store])
+    }
+    if (path === '/api/customer/stores/6/ledger?limit=5') return response({ items: [], has_more: false, next_cursor: null })
+    if (path === '/api/customer/stores/6/receipts') return response([])
+    if (path === '/api/customer/notifications?limit=5') return response({ items: [], has_more: false, next_cursor: null })
+    if (path === '/api/customer/notifications/unread-count') return response({ unread_count: 0 })
     throw Error(path)
   })
   render(<AuthenticatedApp />)
   await screen.findByRole('heading', { name: 'This page isn’t available for your account' })
   expect(request.mock.calls.map(([path]) => path)).toEqual(['/api/auth/me', '/api/auth/csrf'])
   submit('Go to my account')
-  await screen.findByRole('heading', { name: 'My account' })
+  await screen.findByRole('heading', { name: 'My Stores' })
   expect(screen.queryByRole('navigation')).toBeNull()
   fireEvent.click(await screen.findByRole('button', { name: /Anand.*Shop #6/ }))
   await screen.findByText('There are no transactions in this ledger.')
@@ -201,9 +206,9 @@ it('signs a customer in to their own workspace even from a prior shop hash', asy
   submit('Customer')
   await enterCredentials()
   submit()
-  await screen.findByRole('heading', { name: 'My account' })
+  await screen.findByRole('heading', { name: 'My Stores' })
   expect(window.location.hash).toBe('#customer')
-  await waitFor(() => expect(screen.getByText('You don’t have any linked ledgers yet.')).toBeTruthy())
+  await waitFor(() => expect(screen.getByText('No linked stores')).toBeTruthy())
 })
 
 it('clears the prior workspace when another tab changes the session', async () => {
@@ -223,6 +228,6 @@ it('clears the prior workspace when another tab changes the session', async () =
   account = buyer
   act(() => notify({ data: 'changed' }))
   expect(screen.queryByRole('navigation')).toBeNull()
-  await screen.findByRole('heading', { name: 'My account' })
+  await screen.findByRole('heading', { name: 'My Stores' })
   expect(screen.getByText('Anand')).toBeTruthy()
 })

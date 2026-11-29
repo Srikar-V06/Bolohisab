@@ -1,6 +1,6 @@
 import { ArrowRight, Eye, EyeOff, Store, UserRound } from 'lucide-react'
 import { useState } from 'react'
-import type { FormEvent } from 'react'
+import type { FormEvent, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ApiError, authApi } from '../api'
 import type { Role } from '../api'
@@ -29,11 +29,13 @@ function validPhone(phone: string) {
   return /^(?:[6-9][0-9]{9}|91[6-9][0-9]{9}|\+[1-9][0-9]{7,14})$/.test(compact)
 }
 
-export default function SignIn({ expired, login }: {
+export default function SignIn({ expired, login, customerInvitation, invitation }: {
+  customerInvitation?: boolean; invitation?: ReactNode
   expired: boolean; login: (role: Role, phone: string, password: string) => Promise<void>
 }) {
   const { t } = useTranslation()
-  const [role, setRole] = useState<Role>('SHOPKEEPER')
+  const [selectedRole, setRole] = useState<Role>(customerInvitation ? 'CUSTOMER' : 'SHOPKEEPER')
+  const role = customerInvitation ? 'CUSTOMER' : selectedRole
   const [register, setRegister] = useState(false)
   const [phone, setPhone] = useState('')
   const [visible, setVisible] = useState(false)
@@ -120,7 +122,8 @@ export default function SignIn({ expired, login }: {
 
   return <AuthFrame>
     <h1 className="auth-title">{t(register ? 'auth.registrationTitle' : 'auth.loginTitle', { role: roleLabel })}</h1>
-    <div className="auth-role-options" role="group" aria-label={t('auth.chooseRole')}>
+    {invitation}
+    {!customerInvitation && <div className="auth-role-options" role="group" aria-label={t('auth.chooseRole')}>
       <button type="button" aria-pressed={role === 'SHOPKEEPER'} disabled={busy}
         onClick={() => role !== 'SHOPKEEPER' && changeMode(register, 'SHOPKEEPER')}>
         <Store size={19} aria-hidden="true" /> {t('auth.shopkeeper')}
@@ -129,7 +132,7 @@ export default function SignIn({ expired, login }: {
         onClick={() => role !== 'CUSTOMER' && changeMode(register, 'CUSTOMER')}>
         <UserRound size={19} aria-hidden="true" /> {t('auth.customer')}
       </button>
-    </div>
+    </div>}
     {showExpired && <p className="notice notice-error" role="alert">{t('auth.sessionExpired')}</p>}
     {created && <p className="notice" role="status">{t('auth.created')}</p>}
     {error && <p className="notice notice-error" role="alert">{t(`auth.${error}`)}</p>}

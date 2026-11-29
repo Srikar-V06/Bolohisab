@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { ArrowDownLeft, ArrowUpRight, Check, Clock3, Copy, Link2, RefreshCw, SlidersHorizontal, ReceiptText, Volume2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { api } from './api'
@@ -6,11 +6,11 @@ import type { Receipt, ReceiptStatus } from './api'
 import { LoadError, Loading, useLoad } from './components'
 import ResponsiveDetail from './ResponsiveDetail'
 import ReceiptDispute from './ReceiptDispute'
-import { money, receiptDate, transactionDate, transactionDays, transactionLabel } from './format'
+import { money, transactionDate, transactionDays, transactionLabel } from './format'
 import LanguageSelect from './localization/LanguageSelect'
 import { interfaceLocales, readLanguage, saveLanguage } from './localization/languages'
 import type { Locale } from './localization/languages'
-import { createUtterance } from './voice/browserSpeech'
+import { ReceiptPaper, receiptLink, useReceiptPlayback } from './ReceiptContent'
 
 const statusKey = {
   AWAITING: 'receiptList.pending', GENERATED: 'receiptList.ready', SENT: 'receiptList.sent',
@@ -28,71 +28,11 @@ function ReceiptPreview({ item, interfaceLanguage, close, update }: {
   const { t, i18n } = useTranslation()
   const [language, setLanguage] = useState(() => item.language ?? readLanguage('receipt'))
   const [pending, setPending] = useState(false)
-  const [playing, setPlaying] = useState(false)
   const [showLink, setShowLink] = useState(false)
   const [message, setMessage] = useState<ReceiptNotice>()
-  const utterance = useRef<SpeechSynthesisUtterance | null>(null)
   const label = i18n.getFixedT(language)
-  const details = [
-    [label('receiptList.shop'), item.shop_name],
-    [label('receiptList.customer'), item.customer_name],
-    [label('receiptList.id'), String(item.entry_id)],
-    [label('receiptList.when'), receiptDate(item.created_at, language)],
-    [label('receiptList.details'), transactionLabel(label, item.type, item.payment_method)],
-    [label('receiptList.amount'), money(item.amount_paise)],
-    [label('receiptList.balance'), money(item.balance_after_paise)],
-  ]
-  const link = item.share_token
-    ? new URL(item.share_url || '/api/receipts/share/' + encodeURIComponent(item.share_token), window.location.origin)
-    : undefined
-  link?.searchParams.set('language', language)
-  const shareUrl = link?.href
-
-  useEffect(() => {
-    window.speechSynthesis?.getVoices()
-    return () => {
-      if (!utterance.current) return
-      utterance.current = null
-      window.speechSynthesis?.cancel()
-    }
-  }, [])
-
-  function stopReading() {
-    if (!utterance.current) return
-    utterance.current = null
-    window.speechSynthesis.cancel()
-    setPlaying(false)
-  }
-
-  function listen() {
-    setMessage(undefined)
-    try {
-      const text = details.map(([key, value]) => key + ', ' + value).join('. ')
-      const playback = createUtterance(text, language)
-      if (!playback) {
-        setMessage('voice.errors.voiceUnavailable')
-        return
-      }
-      const current = playback.utterance
-      utterance.current = current
-      setPlaying(true)
-      const end = () => {
-        if (utterance.current !== current) return
-        utterance.current = null
-        setPlaying(false)
-      }
-      current.onend = end
-      current.onerror = () => {
-        if (utterance.current === current) setMessage('voice.errors.playback')
-        end()
-      }
-      playback.synthesis.speak(current)
-    } catch {
-      utterance.current = null
-      setPlaying(false)
-      setMessage('voice.errors.playback')
-    }
-  }
+  const shareUrl = receiptLink(item, language)?.href
+  const audio = useReceiptPlayback(item, language)
 
   async function changeReceipt(
     save: () => Promise<Receipt>, success: ReceiptNotice, failure: ReceiptNotice = 'receiptList.actionFailed',
@@ -141,30 +81,18 @@ function ReceiptPreview({ item, interfaceLanguage, close, update }: {
     <ResponsiveDetail title={t('receiptList.preview')} close={close} locked={pending}>
       <LanguageSelect label={t('receiptList.language')} locales={interfaceLocales} value={language} disabled={pending}
         onChange={(locale) => {
-          stopReading()
+          audio.stop()
           setLanguage(locale)
           saveLanguage('receipt', locale)
         }} />
-      <article className="receipt-paper" lang={language}>
-        <header>
-          <h3>{item.shop_name}</h3>
-          <p>{label('receiptList.id')} #{item.entry_id}</p>
-          <time dateTime={item.created_at}>{receiptDate(item.created_at, language)}</time>
-        </header>
-        <dl>
-          <div className="info-row"><dt>{label('receiptList.customer')}</dt><dd>{item.customer_name}</dd></div>
-          <div className="info-row"><dt>{label('receiptList.details')}</dt><dd>{transactionLabel(label, item.type, item.payment_method)}</dd></div>
-          <div className="info-row receipt-face-amount"><dt>{label('receiptList.amount')}</dt><dd>{money(item.amount_paise)}</dd></div>
-          <div className="info-row receipt-balance"><dt>{label('receiptList.balance')}</dt><dd>{money(item.balance_after_paise)}</dd></div>
-        </dl>
-      </article>
+      <ReceiptPaper item={item} language={language} />
       <div className="sheet-actions receipt-actions">
         {!shareUrl && <button className="button button-primary" type="button" disabled={pending}
           onClick={() => void changeReceipt(() => api.generate(item.entry_id, language), 'receiptList.ready')}>
           <ReceiptText size={17} aria-hidden="true" /> {t(pending ? 'receiptList.generating' : 'receiptList.generate')}
         </button>}
-        <button className="button button-secondary" type="button" disabled={pending} onClick={playing ? stopReading : listen}>
-          <Volume2 size={17} aria-hidden="true" /> {t(playing ? 'receiptList.stop' : 'receiptList.listen')}
+        <button className="button button-secondary" type="button" disabled={pending} onClick={audio.playing ? audio.stop : audio.listen}>
+          <Volume2 size={17} aria-hidden="true" /> {t(audio.playing ? 'receiptList.stop' : 'receiptList.listen')}
         </button>
         {shareUrl && <button className="button button-primary" type="button" disabled={pending} onClick={() => void share(true)}>
           <Link2 size={17} aria-hidden="true" /> {t('receiptList.share')}
@@ -189,7 +117,7 @@ function ReceiptPreview({ item, interfaceLanguage, close, update }: {
           decision === 'APPROVED' ? 'receiptList.dispute.approved' : 'receiptList.dispute.rejected',
           'receiptList.dispute.reviewFailed',
         )} />}
-      {message && <p className="notice" role="status">{t(message)}</p>}
+      {(audio.error || message) && <p className="notice" role="status">{t(audio.error || message!)}</p>}
     </ResponsiveDetail>
   )
 }

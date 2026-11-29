@@ -133,7 +133,7 @@ function refreshCsrf(session: number) {
   return refresh
 }
 
-async function request<T>(path: string, options?: RequestInit, authRequest = false): Promise<T> {
+export async function request<T>(path: string, options?: RequestInit, authRequest = false): Promise<T> {
   const session = generation
   const headers = new Headers(options?.headers)
   if (!authRequest && csrf && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(options?.method ?? 'GET')) {
@@ -157,7 +157,7 @@ async function request<T>(path: string, options?: RequestInit, authRequest = fal
   }) as T
 }
 
-function post<T>(path: string, body: object, signal?: AbortSignal, authRequest = false) {
+export function post<T>(path: string, body: object, signal?: AbortSignal, authRequest = false) {
   return request<T>(path, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body), signal,
