@@ -9,15 +9,17 @@ import logging
 import re
 import urllib.error
 import urllib.request
+from collections import Counter
 from functools import lru_cache
 from os import environ
 from unicodedata import normalize
 
-from .number_parser import _CURRENCY_PREFIX, _CURRENCY_SUFFIX, AmountError, parse_amount_paise
-from .parser import _CASH, _PRONOUNS, _UPI, Intent, PaymentMethod, UnresolvedAction
+from .number_parser import _CURRENCY_PREFIX, _CURRENCY_SUFFIX, _SCALED_AMOUNT, AmountError, parse_amount_paise
+from .parser import _CASH, _PRONOUNS, _SHOP_GAVE, _UPI, Intent, PaymentMethod, UnresolvedAction
 
 log = logging.getLogger(__name__)
 _NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
+_OUTGOING_PAYMENT = re.compile(rf"\b{_SHOP_GAVE}")
 # Direction guards. A small model confuses who pays whom, so these sentences always ask again:
 # a "payment" that has not happened yet, and a "credit" where the shopkeeper is the one who owes.
 _NOT_YET = re.compile(
@@ -56,7 +58,8 @@ _INSTRUCTIONS = (
     "customer_words: the customer's name copied exactly as written in the sentence, without words like "
     "ko, ne, ka, bhaiya or ji. Use null if no name is said.\n"
     "amount_words: the amount copied character for character from the sentence, digits or words, "
-    "e.g. '450' or 'साढ़े चार सौ'. Do not add Rs or ₹ and never convert or calculate. Use null for a balance question or if no "
+    "e.g. '450', '1 lakh' or 'साढ़े चार सौ'. Include the full amount, including any scale such as lakh or billion. "
+    "Do not add Rs or ₹ and never convert or calculate. Use null for a balance question or if no "
     "amount is said. If two amounts are said for one payment, use the amount actually paid.\n"
     "method_words: 'cash', 'nakad', 'UPI' etc. only if that word is in the sentence, otherwise null.\n"
     "Each customer transaction is one action. Return no actions if the sentence is not a ledger instruction."
@@ -102,12 +105,13 @@ class LocalModelAdapter:
     def to_actions(self, transcript: str, proposals: list[dict]) -> tuple[UnresolvedAction, ...] | None:
         said = _fold(transcript)
         actions = []
+        proposed_scales: Counter[tuple[str, str]] = Counter()
         for proposal in proposals:
             try:
                 intent = Intent(proposal["intent"])
             except (KeyError, TypeError, ValueError):
                 return None
-            if (intent == Intent.PAYMENT and _NOT_YET.search(said)) or (
+            if (intent == Intent.PAYMENT and (_NOT_YET.search(said) or _OUTGOING_PAYMENT.search(said))) or (
                     intent == Intent.CREDIT and _SHOP_OWES.search(said)):
                 return None
             name = (proposal.get("customer_words") or "").strip() or None
@@ -126,12 +130,16 @@ class LocalModelAdapter:
                     amount = parse_amount_paise(amount_text)
                 except AmountError:
                     return None
+                proposed_scales.update(_SCALED_AMOUNT.findall(amount_core))
             method = None
             if intent == Intent.PAYMENT and method_text:
                 method = (PaymentMethod.CASH if method_text in _CASH
                           else PaymentMethod.UPI if method_text in _UPI else None)
             pronoun = name is not None and name.casefold() in _PRONOUNS
             actions.append(UnresolvedAction(intent, None if pronoun else name, amount, method, pronoun))
+        # Reject proposals that dropped a scale word, such as "1" for "1 lakh".
+        if Counter(_SCALED_AMOUNT.findall(said)) != proposed_scales:
+            return None
         # More numbers said than amounts used means the model picked one ("500 mein se 200"): ask again.
         numbers = set(_NUMBER.findall(said))
         if len(numbers) > sum(action.amount_paise is not None for action in actions):

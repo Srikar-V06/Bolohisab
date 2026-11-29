@@ -82,6 +82,7 @@ _CASH = {"cash", "nakad", "nagad", "नकद", "नगद", "कैश"}
 _UPI = {"upi", "u p i", "यूपीआई", "यू पी आई"}
 _METHOD = r"(?P<method>" + "|".join(sorted(_CASH | _UPI)) + r")"
 _EN_METHOD = rf"(?: (?:by|via|in|with) {_METHOD})?"
+_SHOP_GAVE = r"(?:i|we|you)(?: \w+)* gave\b"
 _EN_RECORD = r"(?:record|log|add) (?:a )?"
 _PRONOUNS = {"he", "she", "they", "him", "her", "them", "usne", "unhone", "उसने", "उन्होंने"}
 _SPLIT_CLAUSES = re.compile(r" *[;।] *| +(?:aur|और|and(?: then)?) +", re.IGNORECASE)
@@ -94,6 +95,11 @@ _RULES = (
     (Intent.PAYMENT, rf"{_EN_RECORD}{_AMOUNT}\s*payment(?: for {_NAME})?{_EN_METHOD}"),
     (Intent.PAYMENT, rf"{_EN_RECORD}payment(?: of (?P<amount>.+?))?(?: for {_NAME})?{_EN_METHOD}"),
     (Intent.PAYMENT, rf"{_NAME} paid(?: (?P<amount>.+?))??{_EN_METHOD}"),
+    (
+        Intent.PAYMENT,
+        rf"(?!{_SHOP_GAVE}){_NAME} gave(?: (?:me|us))?(?: (?P<amount>.+?))??"
+        rf"(?: to (?:me|us))?(?: (?:(?:by|via|in|with) )?{_METHOD})?",
+    ),
     (Intent.PAYMENT, rf"received {_AMOUNT}\s*from {_NAME}{_EN_METHOD}"),
     (
         Intent.PAYMENT,

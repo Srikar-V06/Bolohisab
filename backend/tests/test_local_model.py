@@ -57,6 +57,7 @@ class LocalModelTest(unittest.TestCase):
             ("Sunita will pay 300 next week", act("PAYMENT", "Sunita", "300")),
             ("Ramesh Kumar need to send 500 to me", act("PAYMENT", "Ramesh Kumar", "500")),
             ("I need to give Ramesh 200", act("CREDIT", "Ramesh", "200")),
+            ("I gave Ramesh 1 lakh rupees", act("PAYMENT", "Ramesh", "1 lakh")),
             ("mujhe Ramesh ko 200 dene hain", act("CREDIT", "Ramesh", "200")),
         ):
             with self.subTest(text=text), self.assertRaises(ClarificationRequired):
@@ -72,6 +73,16 @@ class LocalModelTest(unittest.TestCase):
         action, = parse_transcript(hindi, PEOPLE, fallback=StubModel(act("CREDIT", "रमेश", "साढ़े चार सौ")),
                                    customer_choices={1: RAMESH.id})
         self.assertEqual((action.customer, action.amount_paise), (RAMESH, 45000))
+
+    def test_model_must_include_the_complete_scaled_amount(self) -> None:
+        for spoken, partial, paise in (("1 lakh", "1", 10_000_000), ("one billion", "one", 100_000_000_000)):
+            with self.subTest(spoken=spoken):
+                text = f"Ramesh Kumar handed over {spoken} rupees"
+                with self.assertRaisesRegex(ClarificationRequired, "MISSING_INTENT"):
+                    parse_transcript(text, PEOPLE, fallback=StubModel(act("PAYMENT", "Ramesh Kumar", partial)))
+                action, = parse_transcript(text, PEOPLE,
+                                           fallback=StubModel(act("PAYMENT", "Ramesh Kumar", spoken)))
+                self.assertEqual(action.amount_paise, paise)
 
     def test_words_the_shopkeeper_did_not_say_are_rejected(self) -> None:
         text = "Ramesh bhaiya ne kal wale paise de diye"

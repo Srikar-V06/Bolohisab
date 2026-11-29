@@ -52,6 +52,23 @@ class NumberParserTest(unittest.TestCase):
             parse_amount_paise("₹")
         self.assertTrue(context.exception.missing)
 
+    def test_scaled_amounts_use_exact_integer_paise(self) -> None:
+        for value, expected in (
+            ("1 lakh rupees", 10_000_000),
+            ("a lakh rupees", 10_000_000),
+            ("ek lakh rupaye", 10_000_000),
+            ("एक लाख रुपये", 10_000_000),
+            ("₹१.२५ लाख", 12_500_000),
+            ("2 crores", 2_000_000_000),
+            ("one billion rupees", 100_000_000_000),
+            ("१ अरब रुपये", 100_000_000_000),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(parse_amount_paise(value), expected)
+        for value in ("lakh", "-1 lakh", "0 billion", "1.2.3 lakh", "92233721 billion"):
+            with self.subTest(value=value), self.assertRaises(AmountError):
+                parse_amount_paise(value)
+
 
 class VoiceParserTest(unittest.TestCase):
     def test_language_detection(self) -> None:
@@ -157,6 +174,29 @@ class VoiceApiTest(unittest.TestCase):
                 action, = result["actions"]
                 self.assertEqual((action["intent"], action["customer"]["name"], action["amount_paise"], action["payment_method"]),
                                  (intent, name, amount, method))
+
+    def test_customer_gave_large_payments_preview_with_exact_amounts(self) -> None:
+        with ledger_session(self.path, write=True) as ledger:
+            pranav = ledger.create_customer(DEFAULT_SHOP_ID, "Pranav")
+        for transcript, amount, method in (
+            ("pranav gave 1 billion rupees", 100_000_000_000, None),
+            ("pranav gave 1 lakh rupees", 10_000_000, None),
+            ("Pranav gave me one lakh rupees in cash.", 10_000_000, "CASH"),
+            ("Pranav gave Rs 50 cash", 5_000, "CASH"),
+            ("Pranav ne ek lakh rupaye diye", 10_000_000, None),
+        ):
+            with self.subTest(transcript=transcript):
+                result = self.parse(transcript)
+                self.assertEqual(result["status"], "REVIEW_REQUIRED", result)
+                self.assertTrue(result["requires_confirmation"])
+                self.assertEqual(result["actions"], [{
+                    "intent": "PAYMENT", "customer": {"id": pranav.id, "name": pranav.name},
+                    "amount_paise": amount, "payment_method": method,
+                }])
+                self.assertEqual(result["balances"][0]["updated_balance_paise"], -amount)
+        self.assert_clarification(self.parse("I gave Pranav 1 lakh rupees"), "MISSING_INTENT")
+        self.assert_clarification(self.parse("Pranav gave 1 lakh rupees to Suresh"), "INVALID_AMOUNT")
+        self.assertEqual(self.client.get(f"/api/customers/{pranav.id}/ledger").json(), [])
 
     def test_ambiguous_prefix_reports_candidates_and_full_name_resolves(self) -> None:
         with ledger_session(self.path, write=True) as ledger:
