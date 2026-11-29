@@ -4,8 +4,8 @@ import { X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { ApiError } from './api'
 
-export function Sheet({ title, children, close, locked }: {
-  title: string; children: ReactNode; close: () => void; locked?: boolean
+export function Sheet({ title, children, close, locked, dismissOnBackdrop = true }: {
+  title: string; children: ReactNode; close: () => void; locked?: boolean; dismissOnBackdrop?: boolean
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const { t } = useTranslation()
@@ -18,7 +18,9 @@ export function Sheet({ title, children, close, locked }: {
   return (
     <dialog ref={dialog} className="sheet" aria-label={title}
       onCancel={(event) => { event.preventDefault(); if (!locked) close() }}
-      onClick={(event) => { if (event.target === event.currentTarget && !locked) close() }}>
+      onClick={(event) => {
+        if (dismissOnBackdrop && event.target === event.currentTarget && !locked) close()
+      }}>
       <div className="sheet-body">
         <header className="sheet-header">
           <h2>{title}</h2>

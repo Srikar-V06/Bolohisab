@@ -223,71 +223,9 @@
     @apply flex w-full flex-col gap-5 text-left;
   }
 
-  /* The home hero is a page of the shop's khata: ruled lines, a red double margin, dues written in ink. */
-  .khata-page {
-    --rule: 1.75rem;
-    --margin: 1.75rem;
-    @apply relative rounded-[1.25rem] border border-line bg-card pt-2 pr-4 pb-2;
-    padding-left: calc(var(--margin) + .875rem);
-    background-image:
-      linear-gradient(to right, transparent var(--margin), rgb(179 38 30 / .4) var(--margin), rgb(179 38 30 / .4) calc(var(--margin) + 1px),
-        transparent calc(var(--margin) + 1px), transparent calc(var(--margin) + 4px), rgb(179 38 30 / .4) calc(var(--margin) + 4px),
-        rgb(179 38 30 / .4) calc(var(--margin) + 5px), transparent calc(var(--margin) + 5px)),
-      repeating-linear-gradient(to bottom, transparent 0, transparent calc(var(--rule) - 1px), #dbe7ee calc(var(--rule) - 1px), #dbe7ee var(--rule));
-    background-position: 0 0, 0 .5rem;
-  }
-
-  .khata-head {
-    @apply flex items-baseline justify-between gap-3;
-  }
-
-  .khata-page h2 {
-    @apply text-sm leading-7 font-bold text-muted;
-  }
-
-  .khata-count {
-    @apply text-xs leading-7 font-semibold text-muted;
-  }
-
-  .khata-total {
-    @apply block font-display text-[2rem] leading-[3.5rem] font-extrabold tracking-tight tabular-nums;
-    color: var(--dues);
-  }
-
-  /* Ageing and today's totals each sit on one ruled line, as short entries side by side. */
-  .khata-lines {
-    @apply flex flex-wrap gap-x-4;
-  }
-
-  .khata-lines div {
-    @apply flex items-baseline gap-1.5 text-xs leading-7;
-  }
-
-  .khata-lines dt {
-    @apply flex items-center gap-1 text-muted;
-  }
-
-  .khata-lines dd {
-    @apply font-display text-sm font-bold text-ink tabular-nums;
-  }
-
-  .khata-lines [data-age] dt::before {
-    content: "";
-    @apply size-2 rounded-full;
-    background: var(--age);
-  }
-
-  [data-age="0"] { --age: #3f9b72; }
-  [data-age="1"] { --age: #d99a1e; }
-  [data-age="2"] { --age: var(--dues); }
-
   @media (min-width: 64rem) {
-    .dashboard {
-      @apply grid grid-cols-2 items-start gap-5;
-    }
-
-    .dashboard > .dash-section {
-      @apply col-span-2;
+    .dashboard > .bolo-card {
+      @apply mx-auto w-full max-w-md;
     }
   }
 
@@ -619,6 +557,22 @@
 
   .customer-register {
     @apply divide-y divide-line rounded-2xl border border-line bg-card;
+  }
+
+  .customer-add-button {
+    @apply w-fit;
+  }
+
+  .customer-create {
+    @apply grid min-w-0 gap-2 p-4 text-sm;
+  }
+
+  .customer-create label {
+    @apply font-semibold;
+  }
+
+  .customer-create input {
+    @apply min-h-11 w-full min-w-0 rounded-xl border border-line bg-card px-3 text-base;
   }
 
   .customer-register .customer-row {
@@ -1041,14 +995,6 @@
 
   .action-rows li > span {
     @apply flex items-center gap-1.5;
-  }
-
-  .candidate-pills {
-    @apply mt-2 flex flex-wrap gap-1.5;
-  }
-
-  .candidate-pills li {
-    @apply rounded-full border border-line bg-card px-3 py-1 text-sm font-semibold text-ink;
   }
 
   .action-rows {

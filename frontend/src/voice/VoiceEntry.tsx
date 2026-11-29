@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowDownLeft, ArrowRight, ArrowUpRight, Check, LoaderCircle, Mic, Square, Volume2, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { api, ApiError } from '../api'
-import type { ParseResult, PreviewBalance } from '../api'
+import type { CustomerChoices, ParseResult, PreviewBalance } from '../api'
 import { Loading, Sheet, useLoad } from '../components'
 import Dashboard from '../Dashboard'
+import CustomerCreateForm from '../CustomerCreateForm'
 import { money } from '../format'
 import LanguageSelect from '../localization/LanguageSelect'
 import { languageNames, readLanguage, saveLanguage, speechLocales } from '../localization/languages'
@@ -14,11 +15,13 @@ import { voiceQuery } from '../customer/customerApi'
 import type { VoiceReport as Report } from '../customer/customerApi'
 import VoiceReport from './VoiceReport'
 import { useRecognition } from './useRecognition'
+import { spokenCustomerName } from './addCustomerCommand'
 
-type Transcript = { text: string; locale: Locale; mode: 'entry' | 'report' }
+type Transcript = { text: string; locale: Locale; mode: 'entry' | 'report'; customerChoices?: CustomerChoices }
 type Review =
-  | { state: 'parsing' | 'parseFailed' | 'precision'; transcript: Transcript }
+  | { state: 'parsing' | 'parseFailed' | 'precision' | 'customerChoiceFailed'; transcript: Transcript }
   | { state: 'report'; transcript: Transcript; report: Report; answerLanguage: Locale }
+  | { state: 'addCustomer' | 'customerAdded'; transcript: Transcript; name: string }
   | { state: 'preview' | 'saving' | 'saved' | 'stale' | 'saveFailed'; transcript: Transcript; result: ParseResult; batchId: string }
 
 function BalanceCard({ balance, queryOnly, language }: { balance: PreviewBalance; queryOnly: boolean; language: Locale }) {
@@ -69,16 +72,22 @@ export default function VoiceEntry({ language, storeId }: { language: Locale; st
   const [mode, setMode] = useState<Transcript['mode']>('entry')
   const [settings, setSettings] = useState(false)
   const [review, setReview] = useState<Review>()
+  const [addingCustomer, setAddingCustomer] = useState(false)
   const parsing = useRef<AbortController>(null)
   const saving = useRef(false)
   const capture = useRecognition((text, locale) => void parse({ text, locale, mode }))
   const { data: customers, retry: reloadCustomers } = useLoad(api.customers)
-  const { data: receipts, retry: reloadReceipts } = useLoad(api.receipts)
 
   useEffect(() => () => parsing.current?.abort(), [])
 
   async function parse(transcript: Transcript) {
     parsing.current?.abort()
+    setAddingCustomer(false)
+    const name = transcript.mode === 'entry' ? spokenCustomerName(transcript.text) : undefined
+    if (name !== undefined) {
+      setReview({ state: 'addCustomer', transcript, name })
+      return
+    }
     const controller = new AbortController()
     parsing.current = controller
     setReview({ state: 'parsing', transcript })
@@ -88,13 +97,17 @@ export default function VoiceEntry({ language, storeId }: { language: Locale; st
         if (!controller.signal.aborted) setReview({ state: 'report', transcript, report, answerLanguage: language })
         return
       }
-      const result = await api.parse(transcript.text, language, transcript.locale, controller.signal)
+      const result = await api.parse(transcript.text, language, transcript.locale, controller.signal, transcript.customerChoices)
       if (!controller.signal.aborted) {
         setReview({ state: 'preview', transcript, result, batchId: crypto.randomUUID() })
       }
     } catch (error) {
       if (!controller.signal.aborted) {
-        setReview({ state: error instanceof ApiError && error.code === 'PRECISION' ? 'precision' : 'parseFailed', transcript })
+        if (error instanceof ApiError && error.code === 'INVALID_CUSTOMER_CHOICE') {
+          setReview({ state: 'customerChoiceFailed', transcript: { ...transcript, customerChoices: undefined } })
+        } else {
+          setReview({ state: error instanceof ApiError && error.code === 'PRECISION' ? 'precision' : 'parseFailed', transcript })
+        }
       }
     }
   }
@@ -102,11 +115,16 @@ export default function VoiceEntry({ language, storeId }: { language: Locale; st
   function closeReview() {
     parsing.current?.abort()
     capture.cancel()
+    setAddingCustomer(false)
     if (review?.state === 'saved') {
       reloadCustomers()
-      reloadReceipts()
     }
     setReview(undefined)
+  }
+
+  function recordAgain(locale = speechLanguage) {
+    closeReview()
+    capture.start(locale)
   }
 
   async function confirm() {
@@ -114,7 +132,7 @@ export default function VoiceEntry({ language, storeId }: { language: Locale; st
     saving.current = true
     setReview({ ...review, state: 'saving' })
     try {
-      await api.confirm(review.result, review.batchId)
+      await api.confirm(review.result, review.batchId, review.transcript.customerChoices)
       setReview({ ...review, state: 'saved' })
     } catch (error) {
       const stale = error instanceof ApiError && (error.code === 'STALE_REVIEW' || error.code === 'BATCH_CONFLICT')
@@ -124,10 +142,17 @@ export default function VoiceEntry({ language, storeId }: { language: Locale; st
     }
   }
 
+  function chooseCustomer(transcript: Transcript, clause: number, id: number) {
+    void parse({ ...transcript, customerChoices: { ...transcript.customerChoices, [clause]: id } })
+  }
+
   const status = capture.status
   const micLabel = status === 'recording' ? t('speak.stop') : status === 'idle' ? t('speak.button') : t('speak.cancelCapture')
   const micAction = status === 'recording' ? capture.stop : status === 'idle' ? () => capture.start(speechLanguage) : capture.cancel
   const result = review && 'result' in review ? review.result : undefined
+  const clarification = result?.clarification
+  const canAddCustomer = clarification != null &&
+    (clarification.unmatched_customer_name || clarification.code === 'CUSTOMER_NOT_FOUND')
   const report = review?.state === 'report' ? review.report : undefined
   const detectedLanguage = report?.detected_language ?? result?.detected_language
   const queryOnly = result?.actions.every(({ intent }) => intent === 'BALANCE_QUERY') ?? false
@@ -177,7 +202,7 @@ export default function VoiceEntry({ language, storeId }: { language: Locale; st
   return (
     <div className="speak-page">
       {Array.isArray(customers) && customers.length > 0
-        ? <Dashboard customers={customers} receipts={Array.isArray(receipts) ? receipts : undefined} language={language}>
+        ? <Dashboard customers={customers} language={language}>
           {mic}
         </Dashboard>
         : <><p className="speak-greeting">{t('speak.greeting')}</p>{mic}</>}
@@ -192,8 +217,9 @@ export default function VoiceEntry({ language, storeId }: { language: Locale; st
           }} />
         <p className="notice">{t('speak.speechPrivacy')}</p>
       </Sheet>}
-      {review && <Sheet title={t(review.state === 'saved' ? 'speak.saved' : review.transcript.mode === 'report' ? 'reports.title' : 'speak.review')}
-        close={closeReview} locked={review.state === 'saving'}>
+      {review && <Sheet title={t('name' in review ? 'customerList.add' : review.state === 'saved'
+        ? 'speak.saved' : review.transcript.mode === 'report' ? 'reports.title' : 'speak.review')}
+        close={closeReview} locked={review.state === 'saving'} dismissOnBackdrop={false}>
         {review.state === 'saved' ? (
           <div className="saved-state">
             <span className="saved-mark"><Check size={36} strokeWidth={2.5} aria-hidden="true" /></span>
@@ -218,13 +244,23 @@ export default function VoiceEntry({ language, storeId }: { language: Locale; st
             {(review.state === 'parseFailed' || review.state === 'precision') && (
               <p className="notice notice-error" role="alert">{t(review.state === 'precision' ? 'common.precision' : review.transcript.mode === 'report' ? 'reports.failed' : 'speak.parseFailed')}</p>
             )}
+            {review.state === 'customerChoiceFailed' && <p className="notice notice-error" role="alert">
+              {t('speak.customerChoiceFailed')}
+            </p>}
             {review.state === 'report' && <VoiceReport report={review.report} language={review.answerLanguage} />}
-            {result?.clarification && (
+            {clarification && (
               <div className="notice notice-error bubble-app" role="alert">
                 <p><strong>{t('clarify.heading')}</strong></p>
-                <p>{t(`clarify.${result.clarification.code}`)}</p>
-                {result.clarification.candidates.length > 0 && (
-                  <ul className="candidate-pills">{result.clarification.candidates.map((customer) => <li key={customer.id}>{customer.name}</li>)}</ul>
+                <p>{t(`clarify.${clarification.code}`)}</p>
+                {!addingCustomer && clarification.candidates.length > 0 && (
+                  <div className="sheet-actions" role="group" aria-label={t('clarify.chooseCustomer')}>
+                    {clarification.candidates.map(customer => (
+                      <button className="button button-secondary" type="button" key={customer.id}
+                        onClick={() => chooseCustomer(review.transcript, clarification.clause_index, customer.id)}>
+                        {t('clarify.useCustomer', { name: customer.name })}
+                      </button>
+                    ))}
+                  </div>
                 )}
               </div>
             )}
@@ -241,22 +277,55 @@ export default function VoiceEntry({ language, storeId }: { language: Locale; st
             {review.state === 'saveFailed' && <p className="notice notice-error" role="alert">{t('speak.saveFailed')}</p>}
             {result?.status === 'REVIEW_REQUIRED' && !queryOnly && review.state === 'preview' &&
               <p className="status-chip amber">{t('speak.awaiting')}</p>}
-            <div className="sheet-actions">
+            {review.state === 'addCustomer' ? (
+              <CustomerCreateForm initialName={review.name} cancel={closeReview}
+                onCreated={customer => {
+                  reloadCustomers()
+                  setReview({ ...review, state: 'customerAdded', name: customer.name })
+                }} />
+            ) : review.state === 'customerAdded' ? (
+              <>
+                <p className="notice" role="status">{t('customerList.added', { name: review.name })}</p>
+                <div className="sheet-actions">
+                  <button className="button button-secondary" type="button" onClick={closeReview}>{t('common.done')}</button>
+                  {capture.supported && <button className="button button-primary" type="button"
+                    onClick={() => recordAgain(review.transcript.locale)}>{t('speak.recordTransaction')}</button>}
+                </div>
+              </>
+            ) : addingCustomer && clarification && canAddCustomer ? (
+              <CustomerCreateForm initialName={clarification.unmatched_customer_name ?? ''}
+                cancel={() => setAddingCustomer(false)}
+                onCreated={customer => {
+                  reloadCustomers()
+                  chooseCustomer(review.transcript, clarification.clause_index, customer.id)
+                }} />
+            ) : <div className="sheet-actions">
               <button className="button button-secondary" type="button" onClick={closeReview} disabled={review.state === 'saving'}>
                 <X size={17} aria-hidden="true" />{t(report || (queryOnly && !result?.clarification) ? 'common.done' : 'common.cancel')}
               </button>
-              {review.state === 'stale' || review.state === 'parseFailed' ? (
+              {review.state === 'stale' || review.state === 'parseFailed' || review.state === 'customerChoiceFailed' ? (
                 <button className="button button-primary" type="button" onClick={() => void parse(review.transcript)}>{t('speak.reviewAgain')}</button>
+              ) : canAddCustomer ? (
+                <>
+                  {capture.supported && <button className="button button-secondary" type="button"
+                    onClick={() => recordAgain()}>{t('clarify.recordAgain')}</button>}
+                  <button className="button button-primary" type="button"
+                    onClick={() => setAddingCustomer(true)}>
+                    {clarification.candidates.length > 0
+                      ? t('clarify.addNamedCustomer', { name: clarification.unmatched_customer_name })
+                      : t('customerList.add')}
+                  </button>
+                </>
               ) : result?.clarification && capture.supported ? (
                 <button className="button button-primary" type="button"
-                  onClick={() => { closeReview(); capture.start(speechLanguage) }}>{t('clarify.recordAgain')}</button>
+                  onClick={() => recordAgain()}>{t('clarify.recordAgain')}</button>
               ) : result?.status === 'REVIEW_REQUIRED' && !queryOnly && (
                 <button className="button button-primary" type="button" disabled={review.state === 'saving'} onClick={() => void confirm()}>
                   {review.state === 'saving' ? <LoaderCircle size={17} className="spinner" aria-hidden="true" /> : <Check size={17} aria-hidden="true" />}
                   {t(review.state === 'saving' ? 'speak.saving' : 'common.confirm')}
                 </button>
               )}
-            </div>
+            </div>}
           </>
         )}
       </Sheet>}

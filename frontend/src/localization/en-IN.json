@@ -71,6 +71,8 @@
     "tagline": "Speak it. Verify it. Settle it."
   },
   "speak": {
+    "customerChoiceFailed": "That customer selection no longer matches the recording. Review it again.",
+    "recordTransaction": "Record a transaction",
     "greeting": "Namaste!",
     "instruction": "Update your khata by voice",
     "support": "Say the customer’s name and the amount of credit or cash received.",
@@ -113,8 +115,12 @@
     "MISSING_AMOUNT": "How much should I record?",
     "INVALID_AMOUNT": "Please repeat the exact amount, for example 500 rupees.",
     "MISSING_CUSTOMER": "Which customer is this for? Say their name.",
-    "CUSTOMER_NOT_FOUND": "I couldn’t find that customer. Say the name in your khata.",
-    "AMBIGUOUS_CUSTOMER": "More than one customer matches. Please say the full name.",
+    "CUSTOMER_NOT_FOUND": "This customer isn’t in your khata. Add them or record again.",
+    "CUSTOMER_NAME_INCOMPLETE": "Did you mean this customer, or would you like to add a new one?",
+    "AMBIGUOUS_CUSTOMER": "More than one customer matches. Choose a customer or say the full name.",
+    "chooseCustomer": "Choose an existing customer",
+    "useCustomer": "Use {{name}}",
+    "addNamedCustomer": "Add {{name}} as a new customer",
     "recordAgain": "Record again"
   },
   "detected": {
@@ -123,6 +129,13 @@
     "en-IN": "Indian English"
   },
   "customerList": {
+    "newCustomer": "New customer",
+    "add": "Add customer",
+    "name": "Customer name",
+    "adding": "Adding customer…",
+    "added": "Added {{name}} to your khata.",
+    "addInvalid": "Enter a customer name of up to 120 characters.",
+    "addFailed": "Couldn’t add the customer. Try again.",
     "highest": "Highest dues first",
     "lowest": "Lowest dues first",
     "after": "Balance {{amount}}",

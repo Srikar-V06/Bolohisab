@@ -44,6 +44,7 @@ _CLARIFICATIONS = {
         ClarificationCode.INVALID_AMOUNT: "Please repeat the exact amount. For example, say 500 rupees.",
         ClarificationCode.MISSING_CUSTOMER: "Which customer is this for? Please say their name.",
         ClarificationCode.CUSTOMER_NOT_FOUND: "I couldn't find that customer. Please say the name listed in your khata.",
+        ClarificationCode.CUSTOMER_NAME_INCOMPLETE: "Choose the matching customer or add a new customer.",
         ClarificationCode.AMBIGUOUS_CUSTOMER: "More than one customer matches. Please say the full name or choose the customer.",
     },
     _HI: {
@@ -52,6 +53,7 @@ _CLARIFICATIONS = {
         ClarificationCode.INVALID_AMOUNT: "कृपया सही रकम दोबारा बोलें। जैसे, 500 रुपये।",
         ClarificationCode.MISSING_CUSTOMER: "यह किस ग्राहक के लिए है? कृपया उनका नाम बताइए।",
         ClarificationCode.CUSTOMER_NOT_FOUND: "यह ग्राहक नहीं मिला। कृपया खाते में दर्ज नाम बताइए।",
+        ClarificationCode.CUSTOMER_NAME_INCOMPLETE: "मिलता-जुलता ग्राहक चुनें या नया ग्राहक जोड़ें।",
         ClarificationCode.AMBIGUOUS_CUSTOMER: "एक से ज़्यादा ग्राहक मिले। कृपया पूरा नाम बताइए या ग्राहक चुनिए।",
     },
     _LATN: {
@@ -60,6 +62,7 @@ _CLARIFICATIONS = {
         ClarificationCode.INVALID_AMOUNT: "Kripya sahi rakam dobara boliye. Jaise, 500 rupaye.",
         ClarificationCode.MISSING_CUSTOMER: "Yeh kis grahak ke liye hai? Kripya unka naam bataiye.",
         ClarificationCode.CUSTOMER_NOT_FOUND: "Yeh grahak nahin mila. Kripya khate mein darj naam bataiye.",
+        ClarificationCode.CUSTOMER_NAME_INCOMPLETE: "Milta-julta grahak chunein ya naya grahak jodein.",
         ClarificationCode.AMBIGUOUS_CUSTOMER: "Ek se zyada grahak mile. Kripya poora naam bataiye ya grahak chunein.",
     },
 }

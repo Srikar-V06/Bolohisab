@@ -99,6 +99,17 @@ it('renders exactly three tabs, keeps Hindi as default, and remembers an English
   expect(window.localStorage.getItem('bolohisaab.speech-language')).toBeNull()
 })
 
+it('keeps the microphone visible on Speak without the collection summary card', async () => {
+  await i18n.changeLanguage('en-IN')
+  send.mockImplementation((path) => json(path === '/api/customers'
+    ? [{ ...customer, balance_paise: 125000, last_transaction_at: timestamp }] : []))
+  render(<App />)
+  await screen.findByRole('heading', { name: 'Highest dues' })
+  expect(screen.getByRole('heading', { name: 'Update your khata by voice' })).toBeTruthy()
+  expect(screen.queryByRole('heading', { name: 'To collect' })).toBeNull()
+  expect(screen.queryByText('Credit today')).toBeNull()
+})
+
 it('shows actual totals, filters by status and name, and opens a customer ledger sheet', async () => {
   await i18n.changeLanguage('en-IN')
   send.mockImplementation((path) => path === '/api/customers'
@@ -253,6 +264,151 @@ it('shows microphone fallback and localizes a clarification in the app language'
   act(() => FakeRecognition.current.deliver(transcript))
   await screen.findByText('How much should I record?')
   expect(screen.queryByRole('button', { name: 'Confirm' })).toBeNull()
+})
+
+it('adds a customer from an empty Customers page', async () => {
+  await i18n.changeLanguage('en-IN')
+  send.mockImplementation((path, options) => path === '/api/customers' && options?.method === 'POST'
+    ? json({ id: 8, name: 'Asha Verma', balance_paise: 0, last_transaction_at: null }, 201)
+    : json([]))
+  render(<App />)
+  await navigate('Customers')
+  await screen.findByText('No customers yet.')
+  fireEvent.click(screen.getByRole('button', { name: 'New customer' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Add customer' }))
+  await screen.findByText('Enter a customer name of up to 120 characters.')
+  fireEvent.change(screen.getByRole('textbox', { name: 'Customer name' }), { target: { value: '  Asha Verma ' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Add customer' }))
+  await screen.findByRole('button', { name: /Asha Verma.*No transactions yet/ })
+  const [, request] = send.mock.calls.find(([path, options]) => path === '/api/customers' && options?.method === 'POST')!
+  expect(JSON.parse(request.body)).toEqual({ name: 'Asha Verma' })
+  expect(screen.queryByText('No customers yet.')).toBeNull()
+})
+
+it('adds a missing customer and reviews the same recording before writing the transaction', async () => {
+  await i18n.changeLanguage('en-IN')
+  vi.stubGlobal('SpeechRecognition', FakeRecognition)
+  let added = false
+  send.mockImplementation((path, options) => {
+    if (path === '/api/customers' && options?.method === 'POST') {
+      added = true
+      return json({ ...customer, balance_paise: 0, last_transaction_at: null }, 201)
+    }
+    if (path === '/api/voice/parse') return json(added ? preview : {
+      ...preview, status: 'CLARIFICATION_REQUIRED', balances: [], actions: [], english_interpretation: null,
+      clarification: { code: 'CUSTOMER_NOT_FOUND', clause_index: 1, candidates: [], unmatched_customer_name: customer.name },
+    })
+    return json([])
+  })
+  render(<App />)
+  fireEvent.click(screen.getByRole('button', { name: 'Start recording' }))
+  act(() => FakeRecognition.current.deliver(transcript))
+  const dialog = await screen.findByRole('dialog')
+  const sheet = within(dialog)
+  fireEvent.click(await sheet.findByRole('button', { name: 'Add customer' }))
+  expect((sheet.getByRole('textbox', { name: 'Customer name' }) as HTMLInputElement).value).toBe(customer.name)
+  fireEvent.click(dialog)
+  expect(sheet.getByRole('textbox', { name: 'Customer name' })).toBeTruthy()
+  expect(added).toBe(false)
+  fireEvent.click(sheet.getByRole('button', { name: 'Add customer' }))
+  await sheet.findByText('Awaiting confirmation')
+  fireEvent.click(dialog)
+  expect(screen.getByRole('dialog')).toBe(dialog)
+  const parses = send.mock.calls.filter(([path]) => path === '/api/voice/parse')
+  expect(parses.map(([, options]) => JSON.parse(options.body).original_transcript)).toEqual([transcript, transcript])
+  expect(send.mock.calls.some(([path]) => path === '/api/voice/confirm')).toBe(false)
+  fireEvent.click(sheet.getByRole('button', { name: 'Confirm' }))
+  await screen.findByRole('heading', { name: 'Transaction saved' })
+})
+
+it.each(['existing', 'new'] as const)('lets the shopkeeper choose the %s customer for a partial name', async (choice) => {
+  await i18n.changeLanguage('en-IN')
+  vi.stubGlobal('SpeechRecognition', FakeRecognition)
+  const shortTranscript = 'Ramesh took hundred rupees in credit'
+  const newCustomer = { id: 8, name: 'Ramesh', balance_paise: 0, last_transaction_at: null }
+  const person = choice === 'new' ? newCustomer : customer
+  send.mockImplementation((path, options) => {
+    if (path === '/api/customers' && options?.method === 'POST') return json(newCustomer, 201)
+    if (path === '/api/voice/parse') {
+      const request = JSON.parse(options.body)
+      if (request.customer_choices?.['1'] === person.id) return json({
+        ...preview, original_transcript: shortTranscript, english_interpretation: null,
+        actions: [{ customer: person, intent: 'CREDIT', amount_paise: 10000, payment_method: null }],
+        balances: [{ customer: person, previous_balance_paise: 0, updated_balance_paise: 10000, credit_paise: 10000, payment_paise: 0 }],
+      })
+      return json({
+        ...preview, original_transcript: shortTranscript, status: 'CLARIFICATION_REQUIRED',
+        actions: [], balances: [], english_interpretation: null,
+        clarification: { code: 'CUSTOMER_NAME_INCOMPLETE', clause_index: 1, candidates: [customer], unmatched_customer_name: 'Ramesh' },
+      })
+    }
+    return json([])
+  })
+  render(<App />)
+  fireEvent.click(screen.getByRole('button', { name: 'Start recording' }))
+  act(() => FakeRecognition.current.deliver(shortTranscript))
+  const sheet = within(await screen.findByRole('dialog'))
+  const useExisting = await sheet.findByRole('button', { name: 'Use Ramesh Kumar' })
+  const addNew = sheet.getByRole('button', { name: 'Add Ramesh as a new customer' })
+  expect(sheet.queryByRole('button', { name: 'Confirm' })).toBeNull()
+  if (choice === 'new') {
+    fireEvent.click(addNew)
+    expect((sheet.getByRole('textbox', { name: 'Customer name' }) as HTMLInputElement).value).toBe('Ramesh')
+    fireEvent.click(sheet.getByRole('button', { name: 'Add customer' }))
+  } else {
+    fireEvent.click(useExisting)
+  }
+  await sheet.findByRole('heading', { name: person.name })
+  expect(send.mock.calls.some(([path]) => path === '/api/voice/confirm')).toBe(false)
+  fireEvent.click(sheet.getByRole('button', { name: 'Confirm' }))
+  await screen.findByRole('heading', { name: 'Transaction saved' })
+  const [, request] = send.mock.calls.find(([path]) => path === '/api/voice/confirm')!
+  expect(JSON.parse(request.body)).toMatchObject({
+    original_transcript: shortTranscript, customer_choices: { '1': person.id },
+    actions: [{ customer_id: person.id, amount_paise: 10000 }],
+  })
+})
+
+it.each([
+  ['Add customer.', ''],
+  ['Add a new customer named Ramesh Kumar.', 'Ramesh Kumar'],
+  ['नया ग्राहक जोड़ें।', ''],
+  ['Naya grahak jodo Ramesh Kumar.', 'Ramesh Kumar'],
+])('opens and keeps the customer form for the spoken command “%s”', async (command, suggestedName) => {
+  await i18n.changeLanguage('en-IN')
+  vi.stubGlobal('SpeechRecognition', FakeRecognition)
+  send.mockImplementation((path, options) => {
+    if (path === '/api/customers' && options?.method === 'POST') {
+      return json({ ...customer, balance_paise: 0, last_transaction_at: null }, 201)
+    }
+    if (path === '/api/voice/parse') return json(preview)
+    return json([])
+  })
+  render(<App />)
+  fireEvent.click(screen.getByRole('button', { name: 'Start recording' }))
+  act(() => FakeRecognition.current.deliver(command))
+  const dialog = await screen.findByRole('dialog', { name: 'Add customer' })
+  const sheet = within(dialog)
+  const name = sheet.getByRole<HTMLInputElement>('textbox', { name: 'Customer name' })
+  expect(name.value).toBe(suggestedName)
+  fireEvent.click(dialog)
+  expect(screen.getByRole('dialog')).toBe(dialog)
+  expect(send.mock.calls.some(([path]) => path === '/api/voice/parse')).toBe(false)
+  fireEvent.change(name, { target: { value: customer.name } })
+  fireEvent.click(sheet.getByRole('button', { name: 'Add customer' }))
+  await sheet.findByText('Added Ramesh Kumar to your khata.')
+  expect(send.mock.calls.some(([path]) => path === '/api/voice/confirm')).toBe(false)
+  const firstRecording = FakeRecognition.current
+  fireEvent.click(sheet.getByRole('button', { name: 'Record a transaction' }))
+  expect(FakeRecognition.current).not.toBe(firstRecording)
+  act(() => FakeRecognition.current.deliver(transcript))
+  await screen.findByText('Awaiting confirmation')
+  const transactionDialog = screen.getByRole('dialog')
+  fireEvent.click(transactionDialog)
+  fireEvent.click(within(transactionDialog).getByText('English interpretation'))
+  expect(within(transactionDialog).getByRole('button', { name: 'Confirm' })).toBeTruthy()
+  fireEvent.click(within(transactionDialog).getByRole('button', { name: 'Confirm' }))
+  await screen.findByRole('heading', { name: 'Transaction saved' })
 })
 
 it('keeps listening through pauses and submits the whole sentence after sustained silence', async () => {

@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { ArrowDownUp, ChevronRight, Search } from 'lucide-react'
+import { ArrowDownUp, ChevronRight, Search, UserPlus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { api } from './api'
 import type { Customer } from './api'
@@ -7,6 +7,7 @@ import { initials, money, transactionDate, transactionDays } from './format'
 import type { Locale } from './localization/languages'
 import { LoadError, Loading, useLoad } from './components'
 import ResponsiveDetail from './ResponsiveDetail'
+import CustomerCreateForm from './CustomerCreateForm'
 import CustomerAppAccess from './customer/CustomerAppAccess'
 import { useLedgerHistory } from './useLedgerHistory'
 
@@ -72,11 +73,14 @@ function CustomerDetail({ customer, language, close }: { customer: Customer; lan
 
 export default function Customers({ language }: { language: Locale }) {
   const { t } = useTranslation()
-  const { data, error, retry } = useLoad(api.customers)
+  const { data, error, retry, setData } = useLoad(api.customers)
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
   const [highestFirst, setHighestFirst] = useState(true)
   const [selected, setSelected] = useState<Customer>()
+  const [adding, setAdding] = useState(false)
+  const [addedName, setAddedName] = useState<string>()
+  const addTrigger = useRef<HTMLButtonElement>(null)
   const detailTrigger = useRef<HTMLButtonElement>(null)
   const withDues = data?.filter(({ balance_paise }) => balance_paise > 0) ?? []
   const total = withDues.reduce((sum, row) => sum + BigInt(row.balance_paise), 0n)
@@ -97,6 +101,20 @@ export default function Customers({ language }: { language: Locale }) {
               <span>{t('customerList.settledCount', { count: data.length - withDues.length })}</span>
             </div>
           </section>
+          <button className="button button-secondary customer-add-button" type="button" ref={addTrigger}
+            aria-expanded={adding} onClick={() => { setAdding(!adding); setAddedName(undefined) }}>
+            <UserPlus size={18} aria-hidden="true" />{t('customerList.newCustomer')}
+          </button>
+          {adding && <CustomerCreateForm cancel={() => { setAdding(false); addTrigger.current?.focus() }}
+            onCreated={customer => {
+              setData(previous => [...(previous ?? []), customer])
+              setSearch('')
+              setFilter('all')
+              setAddedName(customer.name)
+              setAdding(false)
+              addTrigger.current?.focus()
+            }} />}
+          {addedName && <p className="notice" role="status">{t('customerList.added', { name: addedName })}</p>}
           <label className="search-input card">
             <Search size={19} aria-hidden="true" />
             <span className="sr-only">{t('customerList.search')}</span>

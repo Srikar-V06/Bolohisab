@@ -13,7 +13,7 @@ from .ledger import (
 )
 from .localization import VoiceTranscriptRequest
 from .localized_messages import clarification_message, confirmation_message, describe_actions
-from .parser import ClarificationCode, ClarificationRequired, Intent, ParsedAction, parse_transcript
+from .parser import ClarificationCode, ClarificationRequired, Intent, InvalidCustomerChoice, ParsedAction, parse_transcript
 
 router = APIRouter(prefix="/api/voice", tags=["voice"])
 
@@ -26,6 +26,9 @@ class VoiceParseRequest(VoiceTranscriptRequest):
         validation_alias=AliasChoices("original_transcript", "transcript"),
         description="The exact transcript returned by the speech recognizer.",
     )
+    customer_choices: dict[
+        Annotated[int, Field(ge=1, le=4096)], Annotated[int, Field(strict=True, ge=1, le=MAX_SQLITE_INTEGER)]
+    ] = Field(default_factory=dict, max_length=128)
 
 
 @dataclass(frozen=True)
@@ -33,6 +36,7 @@ class VoiceClarification:
     code: ClarificationCode
     clause_index: int
     candidates: tuple[CustomerIdentity, ...]
+    unmatched_customer_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -109,8 +113,10 @@ def parse_voice(payload: VoiceParseRequest, request: Request, shop_id: OwnedShop
     try:
         with ledger_session(request.app.state.database_path) as ledger:
             actions = parse_transcript(transcript, ledger.list_customer_names(shop_id),
-                                       fallback=request.app.state.local_model)
+                                       fallback=request.app.state.local_model, customer_choices=payload.customer_choices)
             balances = _balance_previews(ledger, shop_id, actions)
+    except InvalidCustomerChoice as error:
+        raise HTTPException(422, "INVALID_CUSTOMER_CHOICE") from error
     except ClarificationRequired as error:
         return VoiceParseResult(
             original_transcript=transcript,
@@ -119,7 +125,8 @@ def parse_voice(payload: VoiceParseRequest, request: Request, shop_id: OwnedShop
             requires_confirmation=False,
             actions=[],
             clarification_message=clarification_message(error.code, message_language),
-            clarification=VoiceClarification(error.code, error.clause_index, error.candidates),
+            clarification=VoiceClarification(error.code, error.clause_index, error.candidates,
+                                             error.unmatched_customer_name),
         )
 
     return VoiceParseResult(
@@ -160,8 +167,8 @@ def confirm_voice(payload: VoiceConfirmRequest, request: Request, shop_id: Owned
             # ponytail: on a cache miss (server restarted since review) the model runs inside this write
             # transaction for a few seconds; precompute outside the session if concurrent writers appear.
             parsed = parse_transcript(transcript, ledger.list_customer_names(shop_id),
-                                      fallback=request.app.state.local_model)
-        except ClarificationRequired as error:
+                                      fallback=request.app.state.local_model, customer_choices=payload.customer_choices)
+        except (ClarificationRequired, InvalidCustomerChoice) as error:
             raise HTTPException(409, "STALE_REVIEW") from error
         if _ledger_drafts(parsed) != reviewed:
             raise HTTPException(409, "STALE_REVIEW")
