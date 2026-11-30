@@ -129,15 +129,16 @@ def parse_voice(payload: VoiceParseRequest, request: Request, shop_id: OwnedShop
                                              error.unmatched_customer_name),
         )
 
+    requires_confirmation = any(action.intent != Intent.BALANCE_QUERY for action in actions)
     return VoiceParseResult(
         original_transcript=transcript,
         detected_language=language,
         status="REVIEW_REQUIRED",
-        requires_confirmation=True,
+        requires_confirmation=requires_confirmation,
         actions=actions,
         balances=balances,
         english_interpretation=describe_actions(actions, TranscriptLanguage.ENGLISH),
-        confirmation_message=confirmation_message(actions, message_language),
+        confirmation_message=confirmation_message(actions, message_language) if requires_confirmation else None,
     )
 
 

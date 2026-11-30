@@ -84,6 +84,8 @@ _METHOD = r"(?P<method>" + "|".join(sorted(_CASH | _UPI)) + r")"
 _EN_METHOD = rf"(?: (?:by|via|in|with) {_METHOD})?"
 _SHOP_GAVE = r"(?:i|we|you)(?: \w+)* gave\b"
 _EN_RECORD = r"(?:record|log|add) (?:a )?"
+_EN_OWES = r"owes?(?: (?:to )?(?:me|us))?"
+_EN_HAS_TO_PAY = r"(?:has|have|needs?) to pay(?: (?:to )?(?:me|us))?"
 _PRONOUNS = {"he", "she", "they", "him", "her", "them", "usne", "unhone", "उसने", "उन्होंने"}
 _SPLIT_CLAUSES = re.compile(r" *[;।] *| +(?:aur|और|and(?: then)?) +", re.IGNORECASE)
 
@@ -114,6 +116,10 @@ _RULES = (
     (Intent.BALANCE_QUERY, rf"(?:what(?:['’]s| is) )?{_NAME}['’]s (?:outstanding )?balance"),
     (
         Intent.BALANCE_QUERY,
+        rf"how much (?:does )?{_NAME} (?:still )?(?:{_EN_OWES}(?: or {_EN_HAS_TO_PAY})?|{_EN_HAS_TO_PAY})",
+    ),
+    (
+        Intent.BALANCE_QUERY,
         rf"(?:{_NAME} (?:ka|ke|का|के) )?(?:balance|ba?aki|bakaya|बकाया|बाकी) "
         r"(?:batao|बताओ|बताइए|kitna hai|कितना है)",
     ),
@@ -133,12 +139,24 @@ class ReportIntent(StrEnum):
     TRANSACTION_COUNT = "TRANSACTION_COUNT_QUERY"
 
 
+class ReportUnderstandingAdapter(Protocol):
+    def interpret_report(self, transcript: str) -> tuple[ReportIntent, str | None] | None:
+        ...
+
+
 _REPORT_RULES = (
     (ReportIntent.COLLECTIONS, r"how much money came in today|aaj kitne paise aaye|आज कितने पैसे आए|आज कितने पैसे आये"),
     (ReportIntent.CREDIT, r"how much credit did i give today|aaj kitna udhaa?r diya|आज कितना उधार दिया"),
-    (ReportIntent.TOP_OUTSTANDING, r"who owes me the most|sabse (?:z|j)yada udhaa?r kiske paas hai|सबसे (?:ज़्यादा|ज्यादा|अधिक) उधार किसके पास है"),
-    (ReportIntent.TRANSACTION_COUNT, r"how many transactions (?:happened )?today|aaj kitne transactions hue|आज कितने (?:लेनदेन|लेन-देन|ट्रांजैक्शन|ट्रांज़ैक्शन|transactions) हुए"),
-    (ReportIntent.CUSTOMER_BALANCE, rf"how much does {_NAME} owe"),
+    (
+        ReportIntent.TOP_OUTSTANDING,
+        rf"who (?:still )?(?:{_EN_OWES}|{_EN_HAS_TO_PAY}) the most"
+        r"|sabse (?:z|j)yada udhaa?r kiske paas hai|सबसे (?:ज़्यादा|ज्यादा|अधिक) उधार किसके पास है",
+    ),
+    (
+        ReportIntent.TRANSACTION_COUNT,
+        r"how many transactions (?:(?:have )?happened |(?:were|have been) recorded |did (?:i|we) record )?today"
+        r"|aaj kitne transactions hue|आज कितने (?:लेनदेन|लेन-देन|ट्रांजैक्शन|ट्रांज़ैक्शन|transactions) हुए",
+    ),
     (ReportIntent.CUSTOMER_BALANCE, rf"{_NAME} ka kitna udhaa?r baa?ki hai"),
     (ReportIntent.CUSTOMER_BALANCE, rf"{_NAME} का कितना उधार (?:बाकी|बकाया) है"),
 )
@@ -147,15 +165,25 @@ _REPORT_GRAMMAR = tuple((intent, re.compile(rule, re.IGNORECASE)) for intent, ru
 )
 
 
-def parse_report(transcript: str, customers: Sequence[CustomerIdentity]):
+def parse_report(
+    transcript: str, customers: Sequence[CustomerIdentity], *, fallback: ReportUnderstandingAdapter | None = None,
+) -> tuple[ReportIntent, CustomerIdentity | None]:
     text = " ".join(normalize("NFC", transcript).strip().rstrip("?.!।").split())
+    draft = None
     for intent, rule in _REPORT_GRAMMAR:
         if match := rule.fullmatch(text):
-            if intent == ReportIntent.CUSTOMER_BALANCE:
-                draft = UnresolvedAction(Intent.BALANCE_QUERY, customer_name=match.groupdict().get("name"))
-                return intent, _resolve_customer(draft, customers, {}, 1)
-            return intent, None
-    raise ClarificationRequired(ClarificationCode.MISSING_INTENT, 1)
+            draft = (intent, match.groupdict().get("name"))
+            break
+    if draft is None and fallback is not None:
+        draft = fallback.interpret_report(transcript)
+    if draft is None:
+        raise ClarificationRequired(ClarificationCode.MISSING_INTENT, 1)
+
+    intent, name = draft
+    if intent == ReportIntent.CUSTOMER_BALANCE:
+        customer = UnresolvedAction(Intent.BALANCE_QUERY, customer_name=name)
+        return intent, _resolve_customer(customer, customers, {}, 1)
+    return intent, None
 
 # Explicit cross-script spelling equivalents. The stored customer name is returned verbatim.
 _NAME_EQUIVALENTS = {

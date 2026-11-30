@@ -53,7 +53,8 @@ def query(payload: ReportQuery, request: Request, shop: OwnedShop):
     english = payload.language == TranscriptLanguage.ENGLISH
     with ledger_session(request.app.state.database_path) as ledger:
         try:
-            intent, customer = parse_report(payload.transcript, ledger.list_customer_names(shop))
+            intent, customer = parse_report(payload.transcript, ledger.list_customer_names(shop),
+                                            fallback=request.app.state.local_model)
         except ClarificationRequired as error:
             raise HTTPException(422, {"code": error.code, "candidates": [asdict(c) for c in error.candidates]}) from error
         params = {}

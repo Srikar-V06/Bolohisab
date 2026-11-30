@@ -175,6 +175,30 @@ class VoiceApiTest(unittest.TestCase):
                 self.assertEqual((action["intent"], action["customer"]["name"], action["amount_paise"], action["payment_method"]),
                                  (intent, name, amount, method))
 
+    def test_spoken_debt_questions_show_the_balance_without_confirmation(self) -> None:
+        with ledger_session(self.path, write=True) as ledger:
+            pranav = ledger.create_customer(DEFAULT_SHOP_ID, "Pranav")
+            ledger.create_ledger_entry(DEFAULT_SHOP_ID, "opening", LedgerEntryDraft(pranav.id, "CREDIT", 25_000))
+
+        for text in (
+            "How much does Pranav owe me?",
+            "How much does Pranav have to pay to me?",
+            "How much Pranav has to pay me?",
+        ):
+            with self.subTest(text=text):
+                result = self.parse(text)
+                self.assertEqual(result["status"], "REVIEW_REQUIRED", result)
+                self.assertFalse(result["requires_confirmation"])
+                self.assertIsNone(result["confirmation_message"])
+                self.assertEqual(result["actions"], [{
+                    "intent": "BALANCE_QUERY", "customer": {"id": pranav.id, "name": pranav.name},
+                    "amount_paise": None, "payment_method": None,
+                }])
+                balance, = result["balances"]
+                self.assertEqual(balance["previous_balance_paise"], 25_000)
+                self.assertEqual(balance["updated_balance_paise"], 25_000)
+        self.assertEqual(len(self.client.get(f"/api/customers/{pranav.id}/ledger").json()), 1)
+
     def test_customer_gave_large_payments_preview_with_exact_amounts(self) -> None:
         with ledger_session(self.path, write=True) as ledger:
             pranav = ledger.create_customer(DEFAULT_SHOP_ID, "Pranav")

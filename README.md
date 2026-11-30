@@ -40,6 +40,8 @@ ollama pull qwen2.5:3b
 
 The backend uses `qwen2.5:3b` whenever Ollama is running. The model is consulted only when the rules can't read a sentence, which takes about 3 seconds on a laptop CPU. It only points at words you said. The app converts the amount itself, matches the name against your customers, and asks again if the model names an amount, customer or choice you didn't say. You still review every entry before it's saved. Set `BOLO_LOCAL_MODEL` to another Ollama model to switch models, or set it to an empty value to turn this off. Set `OLLAMA_URL` if Ollama isn't on `http://127.0.0.1:11434`.
 
+**Ask for a report** also tries the built-in rules first, then uses Ollama to identify a supported report and any spoken customer name. BoloHisaab verifies the name against the shop’s customers and calculates the answer from the ledger. Daily reports cover today in India time.
+
 ### Parse a voice command
 
 Send the exact speech transcript to `POST /api/voice/parse` as `original_transcript`. The request accepts the optional `interface_language` and `speech_language` locale preferences.

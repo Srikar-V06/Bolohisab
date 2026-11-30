@@ -6,10 +6,10 @@ from fastapi.testclient import TestClient
 from auth_test_support import authenticate_existing_shop
 
 from app.database import DEFAULT_SHOP_ID
-from app.ledger import CustomerIdentity, ledger_session
+from app.ledger import CustomerIdentity, LedgerEntryDraft, ledger_session
 from app.local_model import LocalModelAdapter
 from app.main import create_app
-from app.parser import ClarificationRequired, Intent, PaymentMethod, parse_transcript
+from app.parser import ClarificationRequired, Intent, PaymentMethod, ReportIntent, parse_report, parse_transcript
 
 
 class StubModel(LocalModelAdapter):
@@ -27,6 +27,21 @@ class StubModel(LocalModelAdapter):
         if self.fail:
             raise OSError("connection refused")
         return self.proposals
+
+
+class StubReportModel(LocalModelAdapter):
+    def __init__(self, proposal: dict | None = None, *, fail: bool = False) -> None:
+        super().__init__("stub")
+        self.proposal, self.fail, self.calls = proposal or {}, fail, 0
+
+    def warm(self) -> None:
+        pass
+
+    def _chat(self, transcript: str, schema: dict, instructions: str) -> dict:
+        self.calls += 1
+        if self.fail:
+            raise OSError("connection refused")
+        return self.proposal
 
 
 def act(intent: str, customer: str | None, amount: str | None, method: str | None = None) -> dict:
@@ -127,6 +142,59 @@ class LocalModelTest(unittest.TestCase):
             })
             self.assertEqual(saved.status_code, 200, saved.text)
             self.assertEqual(model.calls, 1)
+
+
+class LocalReportModelTest(unittest.TestCase):
+    def test_rules_win_without_calling_ollama(self) -> None:
+        model = StubReportModel(fail=True)
+        self.assertEqual(parse_report("Who owes me the most?", PEOPLE, fallback=model),
+                         (ReportIntent.TOP_OUTSTANDING, None))
+        with self.assertRaisesRegex(ClarificationRequired, "CUSTOMER_NOT_FOUND"):
+            parse_report("How much does Pranav owe me?", PEOPLE, fallback=model)
+        self.assertEqual(model.calls, 0)
+
+    def test_customer_phrase_must_be_spoken_and_match_the_ledger(self) -> None:
+        transcript = "What does Ramesh Kumar still have left to settle?"
+        for name in ("Sunita", "Ram"):
+            model = StubReportModel({"intent": "CUSTOMER_BALANCE_QUERY", "customer_words": name})
+            with self.subTest(name=name), self.assertRaisesRegex(ClarificationRequired, "MISSING_INTENT"):
+                parse_report(transcript, PEOPLE, fallback=model)
+        model = StubReportModel({"intent": "CUSTOMER_BALANCE_QUERY", "customer_words": "Ramesh Kumar"})
+        self.assertEqual(parse_report(transcript, PEOPLE, fallback=model), (ReportIntent.CUSTOMER_BALANCE, RAMESH))
+        with self.assertRaisesRegex(ClarificationRequired, "CUSTOMER_NOT_FOUND"):
+            parse_report(transcript, [SUNITA], fallback=model)
+
+    def test_report_declines_unsupported_periods_and_invalid_model_output(self) -> None:
+        count = {"intent": "TRANSACTION_COUNT_QUERY", "customer_words": None}
+        for text, proposal in (
+            ("How many ledger entries did I save yesterday?", count),
+            ("How many entries did we log?", count),
+            ("How many entries over 500 rupees did we log today?", count),
+            ("How many entries did we log today?", {**count, "count": 99}),
+            ("How many entries did we log today?", {"intent": "PAYMENT", "customer_words": None}),
+            ("How many entries did we log today?", {"intent": None, "customer_words": None}),
+        ):
+            with self.subTest(text=text, proposal=proposal), self.assertRaisesRegex(ClarificationRequired, "MISSING_INTENT"):
+                parse_report(text, PEOPLE, fallback=StubReportModel(proposal))
+        with self.assertRaisesRegex(ClarificationRequired, "MISSING_INTENT"):
+            parse_report("How many entries did we log today?", PEOPLE, fallback=StubReportModel(fail=True))
+
+    def test_report_api_uses_the_ledger_for_model_recognized_questions(self) -> None:
+        model = StubReportModel({"intent": "TRANSACTION_COUNT_QUERY", "customer_words": None})
+        with TemporaryDirectory() as folder, TestClient(create_app(Path(folder) / "db.sqlite3", model)) as client:
+            path = Path(folder) / "db.sqlite3"
+            authenticate_existing_shop(client, path)
+            with ledger_session(path, write=True) as ledger:
+                customer = ledger.create_customer(DEFAULT_SHOP_ID, "Ramesh Kumar")
+                ledger.create_ledger_entry(DEFAULT_SHOP_ID, "sample", LedgerEntryDraft(customer.id, "CREDIT", 500))
+            request = {"transcript": "How many entries did we log today?", "language": "en-IN", "store_id": 2}
+            self.assertEqual(client.post("/api/voice/query", json=request).status_code, 404)
+            self.assertEqual(model.calls, 0)
+            response = client.post("/api/voice/query", json={**request, "store_id": DEFAULT_SHOP_ID})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["result"], {"count": 1})
+            self.assertEqual(model.calls, 1)
+            self.assertEqual(len(client.get(f"/api/customers/{customer.id}/ledger").json()), 1)
 
 
 if __name__ == "__main__":

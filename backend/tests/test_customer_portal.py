@@ -209,6 +209,40 @@ class PortalTests(unittest.TestCase):
                     data = response.json()
                     self.assertEqual((data["detected_language"],data["intent"],data["result"][field]), (lang,intent,expected))
                     self.assertEqual(data["localized_text"],data["speech_text"])
+        for example in (
+            "How much does Ramesh owe me?",
+            "How much does Ramesh have to pay me?",
+            "How much does Ramesh has to pay to me?",
+            "How much does Ramesh owe me or has to pay to me?",
+        ):
+            with self.subTest(example=example):
+                response = report(example)
+                self.assertEqual(response.status_code, 200, response.text)
+                data = response.json()
+                self.assertEqual(data["intent"], "CUSTOMER_BALANCE_QUERY")
+                self.assertEqual(data["result"], {"customer_id": self.customer, "customer_name": "Ramesh", "balance_paise": 550})
+        for example in (
+            "How many transactions have happened today?",
+            "How many transactions were recorded today?",
+            "How many transactions have been recorded today?",
+            "How many transactions did we record today?",
+        ):
+            with self.subTest(example=example):
+                response = report(example)
+                self.assertEqual(response.status_code, 200, response.text)
+                data = response.json()
+                self.assertEqual(data["intent"], "TRANSACTION_COUNT_QUERY")
+                self.assertEqual(data["result"], {"count": 2})
+        for example in ("Who has to pay me the most?", "Who still needs to pay me the most?"):
+            with self.subTest(example=example):
+                response = report(example)
+                self.assertEqual(response.status_code, 200, response.text)
+                data = response.json()
+                self.assertEqual(data["intent"], "TOP_OUTSTANDING_QUERY")
+                self.assertEqual(data["result"], {
+                    "customers": [{"customer_id": self.customer, "customer_name": "Ramesh"}],
+                    "balance_paise": 550,
+                })
         self.assertEqual(report("How much does Nobody owe?").json()["detail"]["code"], "CUSTOMER_NOT_FOUND")
         self.record(client, "Ramesh Sharma")
         self.assertEqual(len(report("How much does Ramesh owe?").json()["detail"]["candidates"]), 2)

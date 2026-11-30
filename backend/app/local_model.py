@@ -1,8 +1,7 @@
 """Optional on-device understanding through a local Ollama model.
 
-The model only points at words in the transcript: which intent, which words name the customer and
-which words are the amount. The app's own number parser turns the amount words into paise, names are
-resolved against the shop's customers, and the shopkeeper still reviews every entry before saving.
+The model proposes an intent and copies relevant words from the transcript. BoloHisaab validates
+customer names, parses amounts and computes report results from its own ledger.
 """
 import json
 import logging
@@ -15,7 +14,7 @@ from os import environ
 from unicodedata import normalize
 
 from .number_parser import _CURRENCY_PREFIX, _CURRENCY_SUFFIX, _SCALED_AMOUNT, AmountError, parse_amount_paise
-from .parser import _CASH, _PRONOUNS, _SHOP_GAVE, _UPI, Intent, PaymentMethod, UnresolvedAction
+from .parser import _CASH, _PRONOUNS, _SHOP_GAVE, _UPI, Intent, PaymentMethod, ReportIntent, UnresolvedAction
 
 log = logging.getLogger(__name__)
 _NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
@@ -29,6 +28,14 @@ _SHOP_OWES = re.compile(
     r"\b(?:i|we) (?:owe|need to (?:give|pay|return)|have to (?:give|pay|return)|must (?:give|pay)"
     r"|should (?:give|pay)|will (?:give|pay))\b|\bmujhe\b.*\b(?:dena|dene|lautana)\b|मुझे.*(?:देना|देने|लौटाना)"
     r"|\bmain(?:ne)?\b.*\b(?:dunga|dungi|dena hai)\b", re.IGNORECASE)
+
+_DAILY_REPORTS = {ReportIntent.COLLECTIONS, ReportIntent.CREDIT, ReportIntent.TRANSACTION_COUNT}
+_TODAY = re.compile(r"\b(?:today|aaj|आज)\b")
+_OTHER_REPORT_PERIOD = re.compile(
+    r"\b(?:yesterday|tomorrow|tonight|kal|parso|कल|परसों|(?:last|next|past|previous|this) "
+    r"(?:day|week|month|quarter|year|morning|afternoon|evening)|(?:pichle|pichhle|pichla|agle) "
+    r"(?:hafte|mahine|saal))\b|(?:पिछले|पिछली|बीते|अगले) (?:हफ़्ते|हफ्ते|सप्ताह|महीने|साल)"
+)
 
 _SCHEMA = {
     "type": "object",
@@ -65,6 +72,30 @@ _INSTRUCTIONS = (
     "Each customer transaction is one action. Return no actions if the sentence is not a ledger instruction."
 )
 
+_REPORT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "intent": {"enum": [None, *(intent.value for intent in ReportIntent)]},
+        "customer_words": {"type": ["string", "null"]},
+    },
+    "required": ["intent", "customer_words"],
+    "additionalProperties": False,
+}
+
+_REPORT_INSTRUCTIONS = (
+    "Classify one read-only kirana ledger question in English, Hindi or Hinglish. Return JSON, no answer.\n"
+    "COLLECTIONS_QUERY: today's total payments received from customers.\n"
+    "CREDIT_QUERY: today's total new credit given to customers.\n"
+    "TRANSACTION_COUNT_QUERY: today's count of all saved ledger entries.\n"
+    "CUSTOMER_BALANCE_QUERY: the current amount one named customer owes the shop. Copy their name into "
+    "customer_words exactly as spoken. Include the full name if spoken.\n"
+    "TOP_OUTSTANDING_QUERY: which customer currently owes the shop the most.\n"
+    "Use null for customer_words except on CUSTOMER_BALANCE_QUERY. Return null for intent and customer_words "
+    "if unclear, asking to record a transaction, asking for another date, asking several questions, or asking "
+    "for results filtered by an amount, transaction type, payment method or customer. A daily question must "
+    "explicitly say today, aaj or आज. Never calculate a total, count or balance."
+)
+
 
 def _fold(text: str) -> str:
     return " ".join(normalize("NFC", text).casefold().split())
@@ -76,15 +107,45 @@ class LocalModelAdapter:
     def __init__(self, model: str, url: str = "http://127.0.0.1:11434", timeout: float = 30) -> None:
         self.model, self.url, self.timeout = model, url.rstrip("/"), timeout
 
-    def _ask(self, transcript: str) -> list[dict]:
+    def _chat(self, transcript: str, schema: dict, instructions: str) -> dict:
         body = json.dumps({
-            "model": self.model, "stream": False, "format": _SCHEMA, "keep_alive": "30m",
+            "model": self.model, "stream": False, "format": schema, "keep_alive": "30m",
             "options": {"temperature": 0, "seed": 7},
-            "messages": [{"role": "system", "content": _INSTRUCTIONS}, {"role": "user", "content": transcript}],
+            "messages": [{"role": "system", "content": instructions}, {"role": "user", "content": transcript}],
         }).encode()
         request = urllib.request.Request(self.url + "/api/chat", body, {"Content-Type": "application/json"})
         with urllib.request.urlopen(request, timeout=self.timeout) as response:
-            return json.loads(json.load(response)["message"]["content"])["actions"]
+            return json.loads(json.load(response)["message"]["content"])
+
+    def _ask(self, transcript: str) -> list[dict]:
+        return self._chat(transcript, _SCHEMA, _INSTRUCTIONS)["actions"]
+
+    def interpret_report(self, transcript: str) -> tuple[ReportIntent, str | None] | None:
+        """Propose a supported report without access to ledger data."""
+        said = _fold(transcript)
+        if _OTHER_REPORT_PERIOD.search(said) or _SHOP_OWES.search(said):
+            return None
+        try:
+            proposal = self._chat(transcript, _REPORT_SCHEMA, _REPORT_INSTRUCTIONS)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            log.warning("Local report model unavailable, using rules only: %s", error)
+            return None
+        if not isinstance(proposal, dict) or proposal.keys() != {"intent", "customer_words"}:
+            return None
+        try:
+            intent = ReportIntent(proposal["intent"])
+        except (TypeError, ValueError):
+            return None
+        if intent in _DAILY_REPORTS and (not _TODAY.search(said) or _NUMBER.search(said)):
+            return None
+        name = proposal["customer_words"]
+        if intent != ReportIntent.CUSTOMER_BALANCE:
+            return (intent, None) if name is None else None
+        if not isinstance(name, str) or not (name := name.strip()):
+            return None
+        if not re.search(rf"(?<!\w){re.escape(_fold(name))}(?!\w)", said):
+            return None
+        return intent, name
 
     def warm(self) -> None:
         """Ask Ollama to load the model now; failure just means rules-only until it is running."""
